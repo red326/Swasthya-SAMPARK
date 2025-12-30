@@ -1,23 +1,27 @@
 {% extends 'base.html' %}
 {% block title %}Hospital Dashboard{% endblock %}
 {% block content %}
-<div class="page-header">
+
+<section class="ha-hero">
     <div>
-        <h1>🏥 Hospital Dashboard</h1>
+        <span class="ha-hero-badge">🏥 Hospital Panel</span>
+        <h1 class="ha-hero-title">Hospital Dashboard</h1>
         {% if hospital %}
-        <p class="help-text">📍 {{ hospital['state'] or '-' }}, {{ hospital['district'] or '-' }}</p>
+        <p class="ha-hero-subtitle">📍 {{ hospital['state'] or '-' }}, {{ hospital['district'] or '-' }}</p>
+        {% else %}
+        <p class="ha-hero-subtitle">Manage doctors, emergencies, beds, inventory and staff.</p>
         {% endif %}
     </div>
-    <div class="page-header-actions">
-        <a href="#add-doctor" class="btn small primary">➕ Add Doctor</a>
-        <a href="{{ url_for('hospital_emergencies', show='unseen') }}" class="btn small">🚑 Emergencies</a>
+    <div class="ha-hero-actions">
+        <a href="{{ url_for('hospital_emergencies', show='unseen') }}" class="btn small primary">🚑 Emergencies</a>
         <a href="{{ url_for('hospital_emergencies_export_csv') }}" class="btn small">Export Emergencies</a>
         <a href="{{ url_for('hospital_inventory') }}" class="btn small">📦 Inventory</a>
         <a href="{{ url_for('hospital_staff') }}" class="btn small">🧑‍💼 Staff</a>
+        <a href="#add-doctor" class="btn small">➕ Add Doctor</a>
         <a href="{{ url_for('hospital_profile') }}" class="btn small">👤 Profile</a>
         <a href="{{ url_for('hospital_logout') }}" class="btn small">Logout</a>
     </div>
-</div>
+</section>
 
 <section class="grid stats-grid">
     <div class="card stat-card">
@@ -55,17 +59,17 @@
     </div>
 </section>
 
-<section class="two-column mt-lg">
+<section class="ha-charts-grid mt-lg">
     <div class="card">
         <div class="section-header">
             <h2>📊 Emergency Status Breakdown</h2>
         </div>
         {% if emergency_status_counts %}
-            <div style="position:relative; height: 260px;">
-                <canvas id="hospitalEmergencyStatusChart"></canvas>
+            <div class="ha-kpi-chart ha-kpi-chart-md">
+                <canvas id="hospitalEmergencyStatusChart" class="ha-chart-canvas"></canvas>
             </div>
         {% else %}
-            <div class="ha-chart-wrap" style="height: 260px; display:flex; align-items:center; justify-content:center; text-align:center;">
+            <div class="ha-chart-wrap ha-chart-wrap-md" style="display:flex; align-items:center; justify-content:center; text-align:center;">
                 <div>
                     <div style="font-weight:800; margin-bottom:0.25rem;">No emergency data yet</div>
                     <p class="help-text" style="margin-bottom:0.75rem;">Once emergencies are assigned, this chart will update automatically.</p>
@@ -79,11 +83,11 @@
             <h2>📈 Emergency Priority Breakdown</h2>
         </div>
         {% if emergency_priority_counts %}
-            <div style="position:relative; height: 260px;">
-                <canvas id="hospitalEmergencyPriorityChart"></canvas>
+            <div class="ha-kpi-chart ha-kpi-chart-md">
+                <canvas id="hospitalEmergencyPriorityChart" class="ha-chart-canvas"></canvas>
             </div>
         {% else %}
-            <div class="ha-chart-wrap" style="height: 260px; display:flex; align-items:center; justify-content:center; text-align:center;">
+            <div class="ha-chart-wrap ha-chart-wrap-md" style="display:flex; align-items:center; justify-content:center; text-align:center;">
                 <div>
                     <div style="font-weight:800; margin-bottom:0.25rem;">No priority data yet</div>
                     <p class="help-text" style="margin-bottom:0.75rem;">Priorities will appear when emergencies are assigned.</p>
@@ -172,7 +176,7 @@
   })();
 </script>
 
-<section class="two-column mt-lg">
+<section class="ha-masonry mt-lg">
     <div class="card">
         <div class="section-header">
             <h2>🚑 Recent Assigned Emergencies</h2>
@@ -297,9 +301,7 @@
             <a class="btn small" href="{{ url_for('hospital_staff') }}">Open staff panel</a>
         {% endif %}
     </div>
-</section>
 
-<section class="two-column mt-lg">
     <div class="card">
         <div class="section-header">
             <h2>👥 Recent Patients</h2>
@@ -372,9 +374,7 @@
             <a class="btn small" href="#add-doctor">Add a doctor</a>
         {% endif %}
     </div>
-</section>
 
-<section class="two-column mt-lg">
     <div class="card form-card" id="add-doctor">
         <h2>➕ Add Doctor Account</h2>
         <form method="post" action="{{ url_for('add_doctor') }}">
@@ -397,6 +397,7 @@
             <button type="submit" class="btn primary full-width">Create Doctor Account</button>
         </form>
     </div>
+
     <div class="card">
         <div class="section-header">
             <h2>👨‍⚕️ Doctor List</h2>

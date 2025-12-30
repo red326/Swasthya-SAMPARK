@@ -1214,6 +1214,10 @@ h1, h2 {
   background: linear-gradient(135deg, rgba(248, 250, 252, 0.92), rgba(255, 255, 255, 0.92));
 }
 
+ .ha-chart-wrap-md {
+  height: 220px;
+ }
+
 .ha-chart-canvas {
   width: 100% !important;
   height: 100% !important;
@@ -1233,6 +1237,10 @@ h1, h2 {
   border: 1px solid rgba(226, 232, 240, 0.95);
   background: linear-gradient(135deg, rgba(248, 250, 252, 0.92), rgba(255, 255, 255, 0.92));
 }
+
+ .ha-kpi-chart-md {
+  height: 230px;
+ }
 
 .ha-kpi-chart .help-text {
   margin-top: 0.5rem;

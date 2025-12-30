@@ -3,11 +3,23 @@
 {% block content %}
 <div class="form-card narrow">
     <form method="post" class="card form-card">
-        <h1>Doctor Login</h1>
-        <p style="color: var(--text-light); margin-bottom: 1.5rem;">Access your patient management dashboard</p>
+        <h1>{% if account_type == 'staff' %}Staff Login{% else %}Doctor Login{% endif %}</h1>
+        <p style="color: var(--text-light); margin-bottom: 1.5rem;">Access your hospital panel</p>
+
+        <!-- Account Type Toggle -->
+        <div style="display: flex; gap: 1rem; margin-bottom: 1rem; background: var(--bg-light); padding: 0.5rem; border-radius: 8px;">
+            <label style="flex: 1; text-align: center; cursor: pointer;">
+                <input type="radio" name="account_type" value="doctor" id="radio-account-doctor" {% if not account_type or account_type == 'doctor' %}checked{% endif %} onchange="toggleAccountType()" style="margin-right: 0.5rem;">
+                Doctor
+            </label>
+            <label style="flex: 1; text-align: center; cursor: pointer;">
+                <input type="radio" name="account_type" value="staff" id="radio-account-staff" {% if account_type == 'staff' %}checked{% endif %} onchange="toggleAccountType()" style="margin-right: 0.5rem;">
+                Staff
+            </label>
+        </div>
         
         <!-- Login Type Toggle -->
-        <div style="display: flex; gap: 1rem; margin-bottom: 1.5rem; background: var(--bg-light); padding: 0.5rem; border-radius: 8px;">
+        <div id="login-type-toggle" style="display: flex; gap: 1rem; margin-bottom: 1.5rem; background: var(--bg-light); padding: 0.5rem; border-radius: 8px;">
             <label style="flex: 1; text-align: center; cursor: pointer;">
                 <input type="radio" name="login_type" value="password" id="radio-password" {% if not login_type or login_type == 'password' %}checked{% endif %} onchange="toggleLoginType()" style="margin-right: 0.5rem;">
                 Password
@@ -19,20 +31,20 @@
         </div>
         
         <!-- Password Login Form -->
-        <div id="password-form" style="display: {% if login_type == 'otp' %}none{% else %}block{% endif %};">
+        <div id="password-form">
             <div class="form-group">
                 <label for="email">Email Address</label>
-                <input type="email" id="email" name="email" placeholder="doctor@hospital.com" required>
+                <input type="email" id="email" name="email" placeholder="{% if account_type == 'staff' %}staff@hospital.com{% else %}doctor@hospital.com{% endif %}" required value="{{ email or ((demo.staff_email if demo else '') if account_type == 'staff' else (demo.doctor_email if demo else '')) }}">
             </div>
             <div class="form-group">
                 <label for="password">Password</label>
-                <input type="password" id="password" name="password" placeholder="Enter your password" required>
+                <input type="password" id="password" name="password" placeholder="Enter your password" required value="{{ (demo.staff_password if demo else '') if account_type == 'staff' else (demo.doctor_password if demo else '') }}">
             </div>
             <button type="submit" class="btn primary full-width">Sign In</button>
         </div>
         
         <!-- OTP Login Form -->
-        <div id="otp-form" style="display: {% if login_type == 'otp' %}block{% else %}none{% endif %};">
+        <div id="otp-form" hidden>
             <div class="form-group">
                 <label for="otp_email">Email Address</label>
                 <input type="email" id="otp_email" name="email" required placeholder="doctor@hospital.com" value="{{ email or '' }}" {% if otp_sent %}readonly{% endif %}>
@@ -65,22 +77,59 @@
         </div>
         
         <p class="form-footnote" style="margin-top: 1rem;">
-            <a href="{{ url_for('doctor_forgot_password') }}" style="color: var(--primary); font-weight: 600;">Forgot Password?</a>
-            <span style="margin: 0 0.5rem;">|</span>
+            {% if account_type != 'staff' %}
+                <a href="{{ url_for('doctor_forgot_password') }}" style="color: var(--primary); font-weight: 600;">Forgot Password?</a>
+                <span style="margin: 0 0.5rem;">|</span>
+            {% endif %}
             Your account is created by your hospital administrator.
         </p>
     </form>
 </div>
 
 <script>
+function getAccountType() {
+    const el = document.querySelector('input[name="account_type"]:checked');
+    return el ? el.value : 'doctor';
+}
+
+function toggleAccountType() {
+    const accountType = getAccountType();
+    const loginTypeToggle = document.getElementById('login-type-toggle');
+    const radioOtp = document.getElementById('radio-otp');
+    const radioPassword = document.getElementById('radio-password');
+
+    if (accountType === 'staff') {
+        // Staff is password-only
+        if (loginTypeToggle) loginTypeToggle.style.display = 'none';
+        if (radioOtp) radioOtp.checked = false;
+        if (radioPassword) radioPassword.checked = true;
+    } else {
+        if (loginTypeToggle) loginTypeToggle.style.display = 'flex';
+    }
+
+    toggleLoginType();
+}
+
 function toggleLoginType() {
+    const accountType = getAccountType();
     const loginType = document.querySelector('input[name="login_type"]:checked').value;
     const passwordForm = document.getElementById('password-form');
     const otpForm = document.getElementById('otp-form');
+
+    if (accountType === 'staff') {
+        // Force password form
+        passwordForm.hidden = false;
+        otpForm.hidden = true;
+        const passwordInputs = passwordForm.querySelectorAll('input, button');
+        passwordInputs.forEach(input => input.disabled = false);
+        const otpInputs = otpForm.querySelectorAll('input, button');
+        otpInputs.forEach(input => input.disabled = true);
+        return;
+    }
     
     if (loginType === 'otp') {
-        passwordForm.style.display = 'none';
-        otpForm.style.display = 'block';
+        passwordForm.hidden = true;
+        otpForm.hidden = false;
         // Disable password form inputs
         const passwordInputs = passwordForm.querySelectorAll('input, button');
         passwordInputs.forEach(input => input.disabled = true);
@@ -88,8 +137,8 @@ function toggleLoginType() {
         const otpInputs = otpForm.querySelectorAll('input, button');
         otpInputs.forEach(input => input.disabled = false);
     } else {
-        passwordForm.style.display = 'block';
-        otpForm.style.display = 'none';
+        passwordForm.hidden = false;
+        otpForm.hidden = true;
         // Enable password form inputs
         const passwordInputs = passwordForm.querySelectorAll('input, button');
         passwordInputs.forEach(input => input.disabled = false);
@@ -101,7 +150,7 @@ function toggleLoginType() {
 
 // Initialize on page load
 document.addEventListener('DOMContentLoaded', function() {
-    toggleLoginType();
+    toggleAccountType();
 });
 </script>
 {% endblock %}

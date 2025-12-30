@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Home{% endblock %}
 {% block content %}
+<div class="home-page">
 <!-- Modern Hero Section -->
 <section class="modern-hero">
     <div class="hero-background">
@@ -30,6 +31,24 @@
                 <a href="{{ url_for('hospital_login') }}" class="btn btn-hero-secondary">
                     Hospital Login
                 </a>
+                <a href="{{ url_for('emergency') }}" class="btn btn-hero-secondary home-emergency-cta">
+                    Emergency
+                </a>
+            </div>
+
+            <div class="home-stats">
+                <div class="home-stat">
+                    <div class="home-stat-value">24/7</div>
+                    <div class="home-stat-label">Emergency Support</div>
+                </div>
+                <div class="home-stat">
+                    <div class="home-stat-value">Secure</div>
+                    <div class="home-stat-label">Encrypted Records</div>
+                </div>
+                <div class="home-stat">
+                    <div class="home-stat-value">Fast</div>
+                    <div class="home-stat-label">Smart Dispatch</div>
+                </div>
             </div>
         </div>
         <div class="hero-image">
@@ -63,6 +82,10 @@
 <!-- Feature Highlights -->
 <section class="features-section">
     <div class="container">
+        <div class="section-header home-section-header">
+            <h2>Everything You Need, In One Platform</h2>
+            <p>Digital identity, secure records, and rapid emergency response—built for real-world healthcare.</p>
+        </div>
         <div class="features-grid">
             <div class="feature-card">
                 <div class="feature-icon-wrapper icon-blue">
@@ -166,4 +189,5 @@
         </div>
     </div>
 </section>
+</div>
 {% endblock %}

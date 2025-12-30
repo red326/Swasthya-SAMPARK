@@ -2,7 +2,14 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 import sqlite3
 import os
 import uuid
-import qrcode
+import sys
+import argparse
+try:
+    import qrcode
+    QRCODE_AVAILABLE = True
+except ImportError:
+    qrcode = None
+    QRCODE_AVAILABLE = False
 from datetime import datetime, timedelta
 import csv
 import io
@@ -12,6 +19,21 @@ import requests
 import random
 import warnings
 import re
+
+
+def demo_defaults():
+    return {
+        'health_admin_email': os.environ.get('DEMO_HEALTH_ADMIN_EMAIL', os.environ.get('HEALTH_ADMIN_EMAIL', 'admin@health.org')),
+        'health_admin_password': os.environ.get('DEMO_HEALTH_ADMIN_PASSWORD', os.environ.get('HEALTH_ADMIN_PASSWORD', 'admin123')),
+        'hospital_email': os.environ.get('DEMO_HOSPITAL_EMAIL', 'admin@hospital.com'),
+        'hospital_password': os.environ.get('DEMO_HOSPITAL_PASSWORD', 'admin123'),
+        'doctor_email': os.environ.get('DEMO_DOCTOR_EMAIL', 'doctor@hospital.com'),
+        'doctor_password': os.environ.get('DEMO_DOCTOR_PASSWORD', 'doctor123'),
+        'staff_email': os.environ.get('DEMO_STAFF_EMAIL', 'staff@hospital.com'),
+        'staff_password': os.environ.get('DEMO_STAFF_PASSWORD', 'staff123'),
+        'user_health_id': os.environ.get('DEMO_USER_HEALTH_ID', 'H-0000-0000'),
+        'user_password': os.environ.get('DEMO_USER_PASSWORD', 'user123'),
+    }
 
 # Firebase Admin SDK
 try:
@@ -360,6 +382,143 @@ def init_db():
         )
         print("[OK] Created/verified otp_codes table")
 
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS health_admins (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   email TEXT UNIQUE NOT NULL,
+                   password TEXT NOT NULL
+               )'''
+        )
+        print("[OK] Created/verified health_admins table")
+
+        # Hospital inventory
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS inventory_items (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   item_name TEXT NOT NULL,
+                   medicine_type TEXT,
+                   strength_mg REAL,
+                   category TEXT,
+                   quantity INTEGER NOT NULL DEFAULT 0,
+                   unit TEXT,
+                   reorder_level INTEGER NOT NULL DEFAULT 0,
+                   last_updated TEXT NOT NULL,
+                   notes TEXT,
+                   UNIQUE(hospital_id, item_name),
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id)
+               )'''
+        )
+        print("[OK] Created/verified inventory_items table")
+
+        # Staff accounts (created by hospital/admin)
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS staff (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   name TEXT NOT NULL,
+                   email TEXT UNIQUE NOT NULL,
+                   password TEXT NOT NULL,
+                   role_title TEXT,
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id)
+               )'''
+        )
+        print("[OK] Created/verified staff table")
+
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS staff_tasks (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   staff_id INTEGER,
+                   title TEXT NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'Pending',
+                   due_date TEXT,
+                   created_at TEXT NOT NULL,
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id),
+                   FOREIGN KEY(staff_id) REFERENCES staff(id)
+               )'''
+        )
+
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS staff_activity_log (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   staff_id INTEGER NOT NULL,
+                   action TEXT NOT NULL,
+                   details TEXT,
+                   created_at TEXT NOT NULL,
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id),
+                   FOREIGN KEY(staff_id) REFERENCES staff(id)
+               )'''
+        )
+
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS patient_status (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   user_id INTEGER NOT NULL,
+                   status TEXT NOT NULL,
+                   updated_by_staff_id INTEGER,
+                   updated_at TEXT NOT NULL,
+                   UNIQUE(hospital_id, user_id),
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id),
+                   FOREIGN KEY(user_id) REFERENCES users(id),
+                   FOREIGN KEY(updated_by_staff_id) REFERENCES staff(id)
+               )'''
+        )
+
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS medicine_administration (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   record_id INTEGER NOT NULL,
+                   medicine_name TEXT NOT NULL,
+                   status TEXT NOT NULL DEFAULT 'Pending',
+                   updated_by_staff_id INTEGER,
+                   updated_at TEXT NOT NULL,
+                   UNIQUE(record_id, medicine_name),
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id),
+                   FOREIGN KEY(record_id) REFERENCES records(id),
+                   FOREIGN KEY(updated_by_staff_id) REFERENCES staff(id)
+               )'''
+        )
+
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS beds (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   bed_number TEXT NOT NULL,
+                   ward TEXT,
+                   bed_type TEXT,
+                   status TEXT NOT NULL DEFAULT 'Available',
+                   notes TEXT,
+                   created_at TEXT NOT NULL,
+                   updated_at TEXT NOT NULL,
+                   UNIQUE(hospital_id, bed_number),
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id)
+               )'''
+        )
+
+        cur.execute(
+            '''CREATE TABLE IF NOT EXISTS admissions (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   hospital_id INTEGER NOT NULL,
+                   user_id INTEGER NOT NULL,
+                   bed_id INTEGER,
+                   status TEXT NOT NULL DEFAULT 'Active',
+                   reason TEXT,
+                   admitted_at TEXT NOT NULL,
+                   discharged_at TEXT,
+                   created_by_staff_id INTEGER,
+                   discharged_by_staff_id INTEGER,
+                   FOREIGN KEY(hospital_id) REFERENCES hospitals(id),
+                   FOREIGN KEY(user_id) REFERENCES users(id),
+                   FOREIGN KEY(bed_id) REFERENCES beds(id),
+                   FOREIGN KEY(created_by_staff_id) REFERENCES staff(id),
+                   FOREIGN KEY(discharged_by_staff_id) REFERENCES staff(id)
+               )'''
+        )
+
         conn.commit()
         
         conn.commit()
@@ -371,6 +530,19 @@ def init_db():
             conn.commit()
         except sqlite3.OperationalError:
             pass  # Column already exists
+
+        # Inventory table
+        try:
+            cur.execute('ALTER TABLE inventory_items ADD COLUMN medicine_type TEXT')
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            cur.execute('ALTER TABLE inventory_items ADD COLUMN strength_mg REAL')
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
         
         # Emergencies table - ML prediction columns
         try:
@@ -378,6 +550,36 @@ def init_db():
             conn.commit()
         except sqlite3.OperationalError:
             pass  # Column already exists
+
+        try:
+            cur.execute('ALTER TABLE emergencies ADD COLUMN hospital_id INTEGER')
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            cur.execute('ALTER TABLE emergencies ADD COLUMN assigned_at TEXT')
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            cur.execute('ALTER TABLE emergencies ADD COLUMN district TEXT')
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            cur.execute('ALTER TABLE emergencies ADD COLUMN seen_by_hospital INTEGER DEFAULT 0')
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
+
+        try:
+            cur.execute('ALTER TABLE emergencies ADD COLUMN symptoms TEXT')
+            conn.commit()
+        except sqlite3.OperationalError:
+            pass
         
         try:
             cur.execute('ALTER TABLE emergencies ADD COLUMN severity TEXT')
@@ -554,7 +756,87 @@ def init_db():
                 conn.commit()
             except sqlite3.OperationalError:
                 pass  # Column already exists
-        
+
+        try:
+            demo = demo_defaults()
+
+            # Seed demo health admin (must match values prefilled in template)
+            cur.execute('SELECT id FROM health_admins WHERE email = ?', (demo['health_admin_email'],))
+            existing_admin = cur.fetchone()
+            if existing_admin:
+                cur.execute(
+                    'UPDATE health_admins SET password = ? WHERE id = ?',
+                    (demo['health_admin_password'], existing_admin['id']),
+                )
+            else:
+                cur.execute(
+                    'INSERT INTO health_admins (email, password) VALUES (?, ?)',
+                    (demo['health_admin_email'], demo['health_admin_password']),
+                )
+
+            # Seed demo hospital (for hospital login form defaults)
+            cur.execute('SELECT id FROM hospitals WHERE email = ?', (demo['hospital_email'],))
+            hospital = cur.fetchone()
+            if hospital:
+                cur.execute(
+                    'UPDATE hospitals SET password = ? WHERE id = ?',
+                    (demo['hospital_password'], hospital['id']),
+                )
+                demo_hospital_id = hospital['id']
+            else:
+                cur.execute(
+                    'INSERT INTO hospitals (name, reg_no, email, password, state, district) VALUES (?, ?, ?, ?, ?, ?)',
+                    ('Demo Hospital', 'DEMO-HOSP-0001', demo['hospital_email'], demo['hospital_password'], None, None),
+                )
+                demo_hospital_id = cur.lastrowid
+
+            # Seed demo doctor (for doctor login form defaults)
+            cur.execute('SELECT id FROM doctors WHERE email = ?', (demo['doctor_email'],))
+            doctor = cur.fetchone()
+            if doctor:
+                cur.execute(
+                    'UPDATE doctors SET password = ? WHERE id = ?',
+                    (demo['doctor_password'], doctor['id']),
+                )
+            else:
+                cur.execute(
+                    'INSERT INTO doctors (hospital_id, name, email, password, specialization) VALUES (?, ?, ?, ?, ?)',
+                    (demo_hospital_id, 'Demo Doctor', demo['doctor_email'], demo['doctor_password'], 'General'),
+                )
+
+            # Seed demo staff (login via doctor login page)
+            cur.execute('SELECT id FROM staff WHERE email = ?', (demo['staff_email'],))
+            staff_row = cur.fetchone()
+            if staff_row:
+                cur.execute(
+                    'UPDATE staff SET password = ?, hospital_id = ? WHERE id = ?',
+                    (demo['staff_password'], demo_hospital_id, staff_row['id']),
+                )
+            else:
+                cur.execute(
+                    'INSERT INTO staff (hospital_id, name, email, password, role_title) VALUES (?, ?, ?, ?, ?)',
+                    (demo_hospital_id, 'Demo Staff', demo['staff_email'], demo['staff_password'], 'Reception'),
+                )
+
+            # Seed demo user/patient (for user login form defaults)
+            cur.execute('SELECT id FROM users WHERE health_id = ?', (demo['user_health_id'],))
+            demo_user = cur.fetchone()
+            if demo_user:
+                cur.execute(
+                    'UPDATE users SET password = ? WHERE id = ?',
+                    (demo['user_password'], demo_user['id']),
+                )
+            else:
+                cur.execute(
+                    '''INSERT INTO users (name, email, password, phone, address, health_id, age)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                    ('Demo User', 'demo.user@health.org', demo['user_password'], None, None, demo['user_health_id'], None),
+                )
+
+            conn.commit()
+        except Exception:
+            pass
+
         conn.close()
         print("[OK] Database initialization completed successfully")
     except Exception as e:
@@ -570,6 +852,1009 @@ def init_db():
         raise  # Re-raise to ensure we know about the error
 
 
+def purge_non_demo_data(keep_demo_records_only=True):
+    demo = demo_defaults()
+
+    demo_health_admin_email = (demo.get('health_admin_email') or '').strip().lower()
+    demo_hospital_email = (demo.get('hospital_email') or '').strip().lower()
+    demo_doctor_email = (demo.get('doctor_email') or '').strip().lower()
+    demo_staff_email = (demo.get('staff_email') or '').strip().lower()
+    demo_user_health_id = (demo.get('user_health_id') or '').strip()
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    def _safe_exec(sql, params=()):
+        try:
+            cur.execute(sql, params)
+            return True
+        except sqlite3.OperationalError:
+            return False
+
+    # Resolve demo IDs (best-effort)
+    demo_admin_id = None
+    if demo_health_admin_email:
+        if _safe_exec('SELECT id FROM health_admins WHERE LOWER(email) = ?', (demo_health_admin_email,)):
+            r = cur.fetchone()
+            demo_admin_id = (r['id'] if r else None)
+
+    demo_hospital_id = None
+    if demo_hospital_email:
+        if _safe_exec('SELECT id FROM hospitals WHERE LOWER(email) = ?', (demo_hospital_email,)):
+            r = cur.fetchone()
+            demo_hospital_id = (r['id'] if r else None)
+
+    demo_doctor_id = None
+    if demo_doctor_email:
+        if _safe_exec('SELECT id FROM doctors WHERE LOWER(email) = ?', (demo_doctor_email,)):
+            r = cur.fetchone()
+            demo_doctor_id = (r['id'] if r else None)
+
+    demo_staff_id = None
+    if demo_staff_email:
+        if _safe_exec('SELECT id FROM staff WHERE LOWER(email) = ?', (demo_staff_email,)):
+            r = cur.fetchone()
+            demo_staff_id = (r['id'] if r else None)
+
+    demo_user_id = None
+    if demo_user_health_id:
+        if _safe_exec('SELECT id FROM users WHERE health_id = ?', (demo_user_health_id,)):
+            r = cur.fetchone()
+            demo_user_id = (r['id'] if r else None)
+
+    # Purge auxiliary tables first (avoid FK issues; DB may not enforce but keep order safe)
+    # OTPs
+    _safe_exec('DELETE FROM otp_codes')
+
+    # Staff-related tables
+    if demo_hospital_id is not None:
+        _safe_exec('DELETE FROM staff_tasks WHERE hospital_id != ?', (demo_hospital_id,))
+        _safe_exec('DELETE FROM staff_activity_log WHERE hospital_id != ?', (demo_hospital_id,))
+        _safe_exec('DELETE FROM patient_status WHERE hospital_id != ?', (demo_hospital_id,))
+        _safe_exec('DELETE FROM medicine_administration WHERE hospital_id != ?', (demo_hospital_id,))
+        _safe_exec('DELETE FROM beds WHERE hospital_id != ?', (demo_hospital_id,))
+        _safe_exec('DELETE FROM admissions WHERE hospital_id != ?', (demo_hospital_id,))
+        _safe_exec('DELETE FROM inventory_items WHERE hospital_id != ?', (demo_hospital_id,))
+    else:
+        _safe_exec('DELETE FROM staff_tasks')
+        _safe_exec('DELETE FROM staff_activity_log')
+        _safe_exec('DELETE FROM patient_status')
+        _safe_exec('DELETE FROM medicine_administration')
+        _safe_exec('DELETE FROM beds')
+        _safe_exec('DELETE FROM admissions')
+        _safe_exec('DELETE FROM inventory_items')
+
+    # Medical records
+    if keep_demo_records_only and demo_doctor_id is not None:
+        _safe_exec('DELETE FROM records WHERE doctor_id != ?', (demo_doctor_id,))
+    elif keep_demo_records_only and demo_user_id is not None:
+        _safe_exec('DELETE FROM records WHERE user_id != ?', (demo_user_id,))
+    else:
+        _safe_exec('DELETE FROM records')
+
+    # Emergencies
+    if keep_demo_records_only and demo_hospital_id is not None:
+        _safe_exec('DELETE FROM emergencies WHERE COALESCE(hospital_id, 0) != ?', (demo_hospital_id,))
+    elif keep_demo_records_only and demo_user_id is not None:
+        _safe_exec('DELETE FROM emergencies WHERE COALESCE(user_id, 0) != ?', (demo_user_id,))
+    else:
+        _safe_exec('DELETE FROM emergencies')
+
+    # Core accounts
+    if demo_staff_id is not None:
+        _safe_exec('DELETE FROM staff WHERE id != ?', (demo_staff_id,))
+    else:
+        _safe_exec('DELETE FROM staff')
+
+    if demo_doctor_id is not None:
+        _safe_exec('DELETE FROM doctors WHERE id != ?', (demo_doctor_id,))
+    else:
+        _safe_exec('DELETE FROM doctors')
+
+    if demo_hospital_id is not None:
+        _safe_exec('DELETE FROM hospitals WHERE id != ?', (demo_hospital_id,))
+    else:
+        _safe_exec('DELETE FROM hospitals')
+
+    if demo_user_id is not None:
+        _safe_exec('DELETE FROM users WHERE id != ?', (demo_user_id,))
+    else:
+        _safe_exec('DELETE FROM users')
+
+    if demo_admin_id is not None:
+        _safe_exec('DELETE FROM health_admins WHERE id != ?', (demo_admin_id,))
+    elif demo_health_admin_email:
+        _safe_exec('DELETE FROM health_admins WHERE LOWER(email) != ?', (demo_health_admin_email,))
+    else:
+        _safe_exec('DELETE FROM health_admins')
+
+    conn.commit()
+    conn.close()
+
+
+def _parse_cli_args(argv):
+    parser = argparse.ArgumentParser(add_help=True)
+    parser.add_argument('--purge-non-demo', action='store_true', help='Delete all non-demo accounts and related data')
+    parser.add_argument('--yes', action='store_true', help='Required confirmation for destructive operations')
+    return parser.parse_args(argv)
+
+
+@app.route('/health-admin/hospitals')
+def health_admin_hospitals():
+    if current_role() != 'health_admin':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    state = (request.args.get('state') or '').strip()
+    district = (request.args.get('district') or '').strip()
+    q = (request.args.get('q') or '').strip()
+    page = int((request.args.get('page') or '1').strip() or 1)
+    per_page = 15
+    if page < 1:
+        page = 1
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        "SELECT DISTINCT state FROM hospitals WHERE state IS NOT NULL AND TRIM(state) != '' ORDER BY state"
+    )
+    states = [r['state'] for r in cur.fetchall()]
+
+    if state:
+        cur.execute(
+            '''SELECT DISTINCT district
+               FROM hospitals
+               WHERE state = ? AND district IS NOT NULL AND TRIM(district) != ''
+               ORDER BY district''',
+            (state,),
+        )
+    else:
+        cur.execute(
+            "SELECT DISTINCT district FROM hospitals WHERE district IS NOT NULL AND TRIM(district) != '' ORDER BY district"
+        )
+    districts = [r['district'] for r in cur.fetchall()]
+
+    where = []
+    params = []
+    if state:
+        where.append('state = ?')
+        params.append(state)
+    if district:
+        where.append('district = ?')
+        params.append(district)
+    if q:
+        where.append('(name LIKE ? OR reg_no LIKE ? OR email LIKE ?)')
+        like = f"%{q}%"
+        params.extend([like, like, like])
+    where_sql = (' WHERE ' + ' AND '.join(where)) if where else ''
+
+    cur.execute(f'SELECT COUNT(*) AS c FROM hospitals{where_sql}', tuple(params))
+    total = cur.fetchone()['c'] or 0
+    pages = (total + per_page - 1) // per_page
+    offset = (page - 1) * per_page
+
+    cur.execute(
+        f'''SELECT h.*,
+                   (SELECT COUNT(*) FROM doctors d WHERE d.hospital_id = h.id) AS doctors_count,
+                   (SELECT COUNT(*) FROM staff s WHERE s.hospital_id = h.id) AS staff_count
+            FROM hospitals h
+            {where_sql}
+            ORDER BY h.name
+            LIMIT ? OFFSET ?''',
+        tuple(params) + (per_page, offset),
+    )
+    hospitals = cur.fetchall()
+    conn.close()
+
+    return render_template(
+        'health_admin_hospitals.html',
+        hospitals=hospitals,
+        states=states,
+        districts=districts,
+        state=state,
+        district=district,
+        q=q,
+        page=page,
+        pages=pages,
+        total=total,
+        per_page=per_page,
+    )
+
+
+@app.route('/health-admin/hospitals/<int:hospital_id>/delete', methods=['POST'])
+def health_admin_delete_hospital(hospital_id):
+    if current_role() != 'health_admin':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute('SELECT id, name, email FROM hospitals WHERE id = ?', (hospital_id,))
+    hosp = cur.fetchone()
+    if not hosp:
+        conn.close()
+        flash('Hospital not found.', 'warning')
+        return redirect(url_for('health_admin_hospitals'))
+
+    # Prevent deleting demo hospital (optional safety)
+    demo_hospital_email = (demo_defaults().get('hospital_email') or '').strip().lower()
+    if demo_hospital_email and (hosp['email'] or '').strip().lower() == demo_hospital_email:
+        conn.close()
+        flash('Demo hospital cannot be deleted.', 'warning')
+        return redirect(url_for('health_admin_hospitals'))
+
+    # Collect doctor IDs for this hospital to delete related records
+    cur.execute('SELECT id FROM doctors WHERE hospital_id = ?', (hospital_id,))
+    doctor_ids = [r['id'] for r in cur.fetchall()]
+
+    # Remove related tables (best effort; DB may not enforce FK)
+    try:
+        cur.execute('DELETE FROM inventory_items WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute('DELETE FROM beds WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute('DELETE FROM admissions WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute('DELETE FROM staff_tasks WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute('DELETE FROM staff_activity_log WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute('DELETE FROM patient_status WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute('DELETE FROM medicine_administration WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+
+    # Emergencies assigned to this hospital
+    try:
+        cur.execute('UPDATE emergencies SET hospital_id = NULL WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+
+    # Records by hospital's doctors
+    if doctor_ids:
+        try:
+            placeholders = ','.join(['?'] * len(doctor_ids))
+            cur.execute(f'DELETE FROM records WHERE doctor_id IN ({placeholders})', tuple(doctor_ids))
+        except sqlite3.OperationalError:
+            pass
+
+    # Doctors and staff accounts
+    try:
+        cur.execute('DELETE FROM doctors WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cur.execute('DELETE FROM staff WHERE hospital_id = ?', (hospital_id,))
+    except sqlite3.OperationalError:
+        pass
+
+    cur.execute('DELETE FROM hospitals WHERE id = ?', (hospital_id,))
+    conn.commit()
+    conn.close()
+
+    flash(f"Hospital '{hosp['name']}' deleted successfully.", 'success')
+    return redirect(url_for('health_admin_hospitals'))
+
+
+@app.route('/health-admin/login', methods=['GET', 'POST'])
+def health_admin_login():
+    if request.method == 'POST':
+        email = request.form.get('email', '').strip()
+        password = request.form.get('password', '').strip()
+
+        if not email or not password:
+            flash('Email and password are required', 'danger')
+            return render_template('health_admin_login.html', email=email, demo=demo_defaults())
+
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute('SELECT * FROM health_admins WHERE email = ? AND password = ?', (email, password))
+        admin = cur.fetchone()
+        conn.close()
+
+        if admin:
+            login_user('health_admin', admin['id'])
+            flash('Logged in successfully', 'success')
+            return redirect(url_for('health_admin_dashboard'))
+
+        flash('Invalid email or password', 'danger')
+        return render_template('health_admin_login.html', email=email, demo=demo_defaults())
+
+    return render_template('health_admin_login.html', demo=demo_defaults())
+
+
+@app.route('/health-admin/logout')
+def health_admin_logout():
+    session.clear()
+    flash('Logged out successfully', 'info')
+    return redirect(url_for('index'))
+
+
+@app.route('/health-admin/dashboard')
+def health_admin_dashboard():
+    if current_role() != 'health_admin':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    state = (request.args.get('state') or '').strip()
+    district = (request.args.get('district') or '').strip()
+
+    q_hospital = (request.args.get('q_hospital') or '').strip()
+    q_doctor = (request.args.get('q_doctor') or '').strip()
+    q_patient = (request.args.get('q_patient') or '').strip()
+
+    page_hospitals = int((request.args.get('page_hospitals') or '1').strip() or 1)
+    page_doctors = int((request.args.get('page_doctors') or '1').strip() or 1)
+    page_patients = int((request.args.get('page_patients') or '1').strip() or 1)
+    per_page = 10
+
+    if page_hospitals < 1:
+        page_hospitals = 1
+    if page_doctors < 1:
+        page_doctors = 1
+    if page_patients < 1:
+        page_patients = 1
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        "SELECT DISTINCT state FROM hospitals WHERE state IS NOT NULL AND TRIM(state) != '' ORDER BY state"
+    )
+    states = [r['state'] for r in cur.fetchall()]
+
+    if state:
+        cur.execute(
+            """SELECT DISTINCT district
+               FROM hospitals
+               WHERE state = ? AND district IS NOT NULL AND TRIM(district) != ''
+               ORDER BY district""",
+            (state,),
+        )
+    else:
+        cur.execute(
+            "SELECT DISTINCT district FROM hospitals WHERE district IS NOT NULL AND TRIM(district) != '' ORDER BY district"
+        )
+    districts = [r['district'] for r in cur.fetchall()]
+
+    where = []
+    params = []
+    if state:
+        where.append('h.state = ?')
+        params.append(state)
+    if district:
+        where.append('h.district = ?')
+        params.append(district)
+    where_sql = (' WHERE ' + ' AND '.join(where)) if where else ''
+
+    hosp_where = list(where)
+    hosp_params = list(params)
+    if q_hospital:
+        hosp_where.append('(h.name LIKE ? OR h.reg_no LIKE ? OR h.email LIKE ?)')
+        like = f"%{q_hospital}%"
+        hosp_params.extend([like, like, like])
+    hosp_where_sql = (' WHERE ' + ' AND '.join(hosp_where)) if hosp_where else ''
+
+    cur.execute(
+        f'''SELECT COUNT(*) AS c
+            FROM hospitals h
+            {hosp_where_sql}''',
+        tuple(hosp_params),
+    )
+    hospitals_total = cur.fetchone()['c'] or 0
+
+    hosp_offset = (page_hospitals - 1) * per_page
+    cur.execute(
+        f'''SELECT h.*,
+                   (SELECT COUNT(*) FROM doctors d WHERE d.hospital_id = h.id) AS doctors_count
+            FROM hospitals h
+            {hosp_where_sql}
+            ORDER BY h.name
+            LIMIT ? OFFSET ?''',
+        tuple(hosp_params) + (per_page, hosp_offset),
+    )
+    hospitals = cur.fetchall()
+
+    doc_where = list(where)
+    doc_params = list(params)
+    if q_doctor:
+        doc_where.append('(d.name LIKE ? OR d.email LIKE ? OR COALESCE(d.specialization, \'\') LIKE ?)')
+        like = f"%{q_doctor}%"
+        doc_params.extend([like, like, like])
+    doc_where_sql = (' WHERE ' + ' AND '.join(doc_where)) if doc_where else ''
+
+    cur.execute(
+        f'''SELECT COUNT(*) AS c
+            FROM doctors d
+            JOIN hospitals h ON d.hospital_id = h.id
+            {doc_where_sql}''',
+        tuple(doc_params),
+    )
+    doctors_total = cur.fetchone()['c'] or 0
+
+    doc_offset = (page_doctors - 1) * per_page
+    cur.execute(
+        f'''SELECT d.*, h.name AS hospital_name, h.state AS hospital_state, h.district AS hospital_district
+            FROM doctors d
+            JOIN hospitals h ON d.hospital_id = h.id
+            {doc_where_sql}
+            ORDER BY d.name
+            LIMIT ? OFFSET ?''',
+        tuple(doc_params) + (per_page, doc_offset),
+    )
+    doctors = cur.fetchall()
+
+    pat_where = list(where)
+    pat_params = list(params)
+    if q_patient:
+        pat_where.append('(u.name LIKE ? OR u.health_id LIKE ? OR COALESCE(u.phone, \'\') LIKE ?)')
+        like = f"%{q_patient}%"
+        pat_params.extend([like, like, like])
+    pat_where_sql = (' WHERE ' + ' AND '.join(pat_where)) if pat_where else ''
+
+    cur.execute(
+        f'''SELECT COUNT(DISTINCT u.id) AS c
+            FROM users u
+            JOIN records r ON r.user_id = u.id
+            JOIN doctors d ON r.doctor_id = d.id
+            JOIN hospitals h ON d.hospital_id = h.id
+            {pat_where_sql}''',
+        tuple(pat_params),
+    )
+    patients_total = cur.fetchone()['c'] or 0
+
+    pat_offset = (page_patients - 1) * per_page
+    cur.execute(
+        f'''SELECT u.id AS user_id,
+                   u.name,
+                   u.health_id,
+                   u.phone,
+                   COUNT(r.id) AS visits,
+                   MAX(r.date) AS last_visit
+            FROM users u
+            JOIN records r ON r.user_id = u.id
+            JOIN doctors d ON r.doctor_id = d.id
+            JOIN hospitals h ON d.hospital_id = h.id
+            {pat_where_sql}
+            GROUP BY u.id, u.name, u.health_id, u.phone
+            ORDER BY last_visit DESC
+            LIMIT ? OFFSET ?''',
+        tuple(pat_params) + (per_page, pat_offset),
+    )
+    patients = cur.fetchall()
+
+    cur.execute(
+        f'''SELECT h.state,
+                   h.district,
+                   COUNT(DISTINCT h.id) AS hospitals_count,
+                   COUNT(DISTINCT d.id) AS doctors_count,
+                   COUNT(DISTINCT r.user_id) AS patients_count
+            FROM hospitals h
+            LEFT JOIN doctors d ON d.hospital_id = h.id
+            LEFT JOIN records r ON r.doctor_id = d.id
+            {where_sql}
+            GROUP BY h.state, h.district
+            ORDER BY h.state, h.district''',
+        tuple(params),
+    )
+    areas = cur.fetchall()
+
+    # Aggregated KPIs
+    beds_total = 0
+    beds_available = 0
+    active_admissions = 0
+    emergencies_total = 0
+    emergencies_assigned = 0
+    emergencies_unassigned = 0
+    low_stock_total = 0
+
+    # Beds & admissions (may not exist on older DBs)
+    try:
+        cur.execute(
+            f'''SELECT COUNT(*) AS c
+                FROM beds b
+                JOIN hospitals h ON b.hospital_id = h.id
+                {where_sql}''',
+            tuple(params),
+        )
+        beds_total = cur.fetchone()['c'] or 0
+
+        cur.execute(
+            f'''SELECT COUNT(*) AS c
+                FROM beds b
+                JOIN hospitals h ON b.hospital_id = h.id
+                {where_sql}{' AND' if where_sql else ' WHERE'} b.status = 'Available' ''',
+            tuple(params),
+        )
+        beds_available = cur.fetchone()['c'] or 0
+
+        cur.execute(
+            f'''SELECT COUNT(*) AS c
+                FROM admissions a
+                JOIN hospitals h ON a.hospital_id = h.id
+                {where_sql}{' AND' if where_sql else ' WHERE'} a.status = 'Active' ''',
+            tuple(params),
+        )
+        active_admissions = cur.fetchone()['c'] or 0
+    except sqlite3.OperationalError:
+        beds_total = 0
+        beds_available = 0
+        active_admissions = 0
+
+    # Emergencies
+    try:
+        cur.execute(
+            f'''SELECT COUNT(*) AS c
+                FROM emergencies e
+                LEFT JOIN hospitals h ON e.hospital_id = h.id
+                {where_sql}''',
+            tuple(params),
+        )
+        emergencies_total = cur.fetchone()['c'] or 0
+
+        cur.execute(
+            f'''SELECT COUNT(*) AS c
+                FROM emergencies e
+                JOIN hospitals h ON e.hospital_id = h.id
+                {where_sql}''',
+            tuple(params),
+        )
+        emergencies_assigned = cur.fetchone()['c'] or 0
+        emergencies_unassigned = max(0, emergencies_total - emergencies_assigned)
+    except sqlite3.OperationalError:
+        emergencies_total = 0
+        emergencies_assigned = 0
+        emergencies_unassigned = 0
+
+    # Low stock summary (inventory may not exist)
+    try:
+        cur.execute(
+            f'''SELECT COUNT(*) AS c
+                FROM inventory_items i
+                JOIN hospitals h ON i.hospital_id = h.id
+                {where_sql}{' AND' if where_sql else ' WHERE'} i.quantity <= i.reorder_level''',
+            tuple(params),
+        )
+        low_stock_total = cur.fetchone()['c'] or 0
+    except sqlite3.OperationalError:
+        low_stock_total = 0
+
+    district_doctors = []
+    district_patients = []
+    try:
+        cur.execute(
+            f'''SELECT h.district AS district, COUNT(DISTINCT d.id) AS c
+                FROM hospitals h
+                LEFT JOIN doctors d ON d.hospital_id = h.id
+                {where_sql}
+                GROUP BY h.district
+                ORDER BY c DESC
+                LIMIT 10''',
+            tuple(params),
+        )
+        district_doctors = cur.fetchall()
+    except sqlite3.OperationalError:
+        district_doctors = []
+
+    try:
+        cur.execute(
+            f'''SELECT h.district AS district, COUNT(DISTINCT r.user_id) AS c
+                FROM hospitals h
+                LEFT JOIN doctors d ON d.hospital_id = h.id
+                LEFT JOIN records r ON r.doctor_id = d.id
+                {where_sql}
+                GROUP BY h.district
+                ORDER BY c DESC
+                LIMIT 10''',
+            tuple(params),
+        )
+        district_patients = cur.fetchall()
+    except sqlite3.OperationalError:
+        district_patients = []
+
+    unassigned_emergencies = []
+    try:
+        cur.execute(
+            f'''SELECT e.id AS id,
+                       e.name,
+                       e.phone,
+                       e.location,
+                       e.status,
+                       e.requested_at,
+                       e.priority,
+                       e.state,
+                       e.district
+                FROM emergencies e
+                LEFT JOIN hospitals h ON e.hospital_id = h.id
+                {where_sql}{' AND' if where_sql else ' WHERE'} (e.hospital_id IS NULL OR e.hospital_id = 0)
+                ORDER BY e.requested_at DESC
+                LIMIT 8''',
+            tuple(params),
+        )
+        unassigned_emergencies = cur.fetchall()
+    except sqlite3.OperationalError:
+        unassigned_emergencies = []
+
+    conn.close()
+
+    return render_template(
+        'health_admin_dashboard.html',
+        state=state,
+        district=district,
+        states=states,
+        districts=districts,
+        q_hospital=q_hospital,
+        q_doctor=q_doctor,
+        q_patient=q_patient,
+        page_hospitals=page_hospitals,
+        page_doctors=page_doctors,
+        page_patients=page_patients,
+        per_page=per_page,
+        hospitals_total=hospitals_total,
+        doctors_total=doctors_total,
+        patients_total=patients_total,
+        hospitals=hospitals,
+        doctors=doctors,
+        patients=patients,
+        areas=areas,
+        beds_total=beds_total,
+        beds_available=beds_available,
+        active_admissions=active_admissions,
+        emergencies_total=emergencies_total,
+        emergencies_assigned=emergencies_assigned,
+        emergencies_unassigned=emergencies_unassigned,
+        low_stock_total=low_stock_total,
+        district_doctors=district_doctors,
+        district_patients=district_patients,
+        unassigned_emergencies=unassigned_emergencies,
+    )
+
+
+@app.route('/health-admin/export/<string:kind>')
+def health_admin_export(kind):
+    if current_role() != 'health_admin':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    state = (request.args.get('state') or '').strip()
+    district = (request.args.get('district') or '').strip()
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    where = []
+    params = []
+    if state:
+        where.append('h.state = ?')
+        params.append(state)
+    if district:
+        where.append('h.district = ?')
+        params.append(district)
+    where_sql = (' WHERE ' + ' AND '.join(where)) if where else ''
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    filename = f"{kind}.csv"
+
+    if kind == 'hospitals':
+        writer.writerow(['Name', 'Reg No', 'Email', 'State', 'District', 'Doctors'])
+        cur.execute(
+            f'''SELECT h.name, h.reg_no, h.email, h.state, h.district,
+                       (SELECT COUNT(*) FROM doctors d WHERE d.hospital_id = h.id) AS doctors_count
+                FROM hospitals h
+                {where_sql}
+                ORDER BY h.name''',
+            tuple(params),
+        )
+        for r in cur.fetchall():
+            writer.writerow([r['name'], r['reg_no'], r['email'], r['state'] or '', r['district'] or '', r['doctors_count']])
+        filename = 'hospitals.csv'
+
+    elif kind == 'doctors':
+        writer.writerow(['Name', 'Email', 'Specialization', 'Hospital', 'State', 'District'])
+        cur.execute(
+            f'''SELECT d.name, d.email, d.specialization, h.name AS hospital_name, h.state, h.district
+                FROM doctors d
+                JOIN hospitals h ON d.hospital_id = h.id
+                {where_sql}
+                ORDER BY d.name''',
+            tuple(params),
+        )
+        for r in cur.fetchall():
+            writer.writerow([r['name'], r['email'], r['specialization'] or '', r['hospital_name'], r['state'] or '', r['district'] or ''])
+        filename = 'doctors.csv'
+
+    elif kind == 'patients':
+        writer.writerow(['Name', 'Health ID', 'Phone', 'Visits', 'Last Visit'])
+        cur.execute(
+            f'''SELECT u.name, u.health_id, u.phone, COUNT(r.id) AS visits, MAX(r.date) AS last_visit
+                FROM users u
+                JOIN records r ON r.user_id = u.id
+                JOIN doctors d ON r.doctor_id = d.id
+                JOIN hospitals h ON d.hospital_id = h.id
+                {where_sql}
+                GROUP BY u.id, u.name, u.health_id, u.phone
+                ORDER BY last_visit DESC''',
+            tuple(params),
+        )
+        for r in cur.fetchall():
+            writer.writerow([r['name'], r['health_id'], r['phone'] or '', r['visits'], r['last_visit'] or ''])
+        filename = 'patients.csv'
+
+    elif kind == 'areas':
+        writer.writerow(['State', 'District', 'Hospitals', 'Doctors', 'Patients'])
+        cur.execute(
+            f'''SELECT h.state, h.district,
+                       COUNT(DISTINCT h.id) AS hospitals_count,
+                       COUNT(DISTINCT d.id) AS doctors_count,
+                       COUNT(DISTINCT r.user_id) AS patients_count
+                FROM hospitals h
+                LEFT JOIN doctors d ON d.hospital_id = h.id
+                LEFT JOIN records r ON r.doctor_id = d.id
+                {where_sql}
+                GROUP BY h.state, h.district
+                ORDER BY h.state, h.district''',
+            tuple(params),
+        )
+        for r in cur.fetchall():
+            writer.writerow([r['state'] or '', r['district'] or '', r['hospitals_count'], r['doctors_count'], r['patients_count']])
+        filename = 'areas.csv'
+    else:
+        conn.close()
+        flash('Unknown export type', 'danger')
+        return redirect(url_for('health_admin_dashboard', state=state, district=district))
+
+    conn.close()
+    csv_data = output.getvalue()
+    output.close()
+    return Response(
+        csv_data,
+        mimetype='text/csv',
+        headers={"Content-Disposition": f"attachment;filename={filename}"},
+    )
+
+
+@app.route('/health-admin/hospital/<int:hospital_id>')
+def health_admin_hospital_detail(hospital_id):
+    if current_role() != 'health_admin':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute('SELECT * FROM hospitals WHERE id = ?', (hospital_id,))
+    hospital = cur.fetchone()
+    if not hospital:
+        conn.close()
+        flash('Hospital not found', 'danger')
+        return redirect(url_for('health_admin_dashboard'))
+
+    cur.execute('SELECT * FROM doctors WHERE hospital_id = ? ORDER BY name', (hospital_id,))
+    doctors = cur.fetchall()
+
+    patients = []
+    try:
+        cur.execute(
+            '''SELECT u.id AS user_id, u.name, u.health_id, u.phone, COUNT(r.id) AS visits, MAX(r.date) AS last_visit
+               FROM records r
+               JOIN doctors d ON r.doctor_id = d.id
+               JOIN users u ON r.user_id = u.id
+               WHERE d.hospital_id = ?
+               GROUP BY u.id, u.name, u.health_id, u.phone
+               ORDER BY last_visit DESC
+               LIMIT 50''',
+            (hospital_id,),
+        )
+        patients = cur.fetchall()
+    except sqlite3.OperationalError:
+        patients = []
+
+    beds = []
+    admissions = []
+    low_stock_items = []
+    recent_emergencies = []
+    try:
+        cur.execute('SELECT * FROM beds WHERE hospital_id = ? ORDER BY bed_number', (hospital_id,))
+        beds = cur.fetchall()
+    except sqlite3.OperationalError:
+        beds = []
+
+    try:
+        cur.execute(
+            '''SELECT a.*, u.name AS patient_name, u.health_id, b.bed_number
+               FROM admissions a
+               JOIN users u ON a.user_id = u.id
+               LEFT JOIN beds b ON a.bed_id = b.id
+               WHERE a.hospital_id = ?
+               ORDER BY a.admitted_at DESC
+               LIMIT 50''',
+            (hospital_id,),
+        )
+        admissions = cur.fetchall()
+    except sqlite3.OperationalError:
+        admissions = []
+
+    try:
+        cur.execute(
+            '''SELECT item_name, quantity, unit, reorder_level
+               FROM inventory_items
+               WHERE hospital_id = ? AND quantity <= reorder_level
+               ORDER BY (reorder_level - quantity) DESC, item_name ASC
+               LIMIT 25''',
+            (hospital_id,),
+        )
+        low_stock_items = cur.fetchall()
+    except sqlite3.OperationalError:
+        low_stock_items = []
+
+    try:
+        cur.execute(
+            '''SELECT id, name, phone, location, status, requested_at, priority, district
+               FROM emergencies
+               WHERE hospital_id = ?
+               ORDER BY requested_at DESC
+               LIMIT 25''',
+            (hospital_id,),
+        )
+        recent_emergencies = cur.fetchall()
+    except sqlite3.OperationalError:
+        recent_emergencies = []
+
+    conn.close()
+    return render_template(
+        'health_admin_hospital_detail.html',
+        hospital=hospital,
+        doctors=doctors,
+        patients=patients,
+        beds=beds,
+        admissions=admissions,
+        low_stock_items=low_stock_items,
+        recent_emergencies=recent_emergencies,
+    )
+
+
+@app.route('/health-admin/emergencies')
+def health_admin_emergencies():
+    if current_role() != 'health_admin':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    state = (request.args.get('state') or '').strip()
+    district = (request.args.get('district') or '').strip()
+    status = (request.args.get('status') or '').strip()
+    assigned = (request.args.get('assigned') or '').strip()
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        "SELECT DISTINCT state FROM hospitals WHERE state IS NOT NULL AND TRIM(state) != '' ORDER BY state"
+    )
+    states = [r['state'] for r in cur.fetchall()]
+
+    if state:
+        cur.execute(
+            '''SELECT DISTINCT district
+               FROM hospitals
+               WHERE state = ? AND district IS NOT NULL AND TRIM(district) != ''
+               ORDER BY district''',
+            (state,),
+        )
+    else:
+        cur.execute(
+            "SELECT DISTINCT district FROM hospitals WHERE district IS NOT NULL AND TRIM(district) != '' ORDER BY district"
+        )
+    districts = [r['district'] for r in cur.fetchall()]
+
+    e_where = []
+    e_params = []
+    if state:
+        e_where.append('COALESCE(e.state, h.state) = ?')
+        e_params.append(state)
+    if district:
+        e_where.append('COALESCE(e.district, h.district) = ?')
+        e_params.append(district)
+    if status:
+        e_where.append('e.status = ?')
+        e_params.append(status)
+    if assigned == 'yes':
+        e_where.append('e.hospital_id IS NOT NULL AND e.hospital_id != 0')
+    elif assigned == 'no':
+        e_where.append('(e.hospital_id IS NULL OR e.hospital_id = 0)')
+
+    e_where_sql = (' WHERE ' + ' AND '.join(e_where)) if e_where else ''
+
+    emergencies = []
+    try:
+        cur.execute(
+            f'''SELECT e.*, h.name AS hospital_name, h.state AS hospital_state, h.district AS hospital_district
+                FROM emergencies e
+                LEFT JOIN hospitals h ON e.hospital_id = h.id
+                {e_where_sql}
+                ORDER BY e.requested_at DESC
+                LIMIT 200''',
+            tuple(e_params),
+        )
+        emergencies = cur.fetchall()
+    except sqlite3.OperationalError:
+        emergencies = []
+
+    hospitals = []
+    try:
+        cur.execute(
+            '''SELECT id, name, state, district
+               FROM hospitals
+               ORDER BY name'''
+        )
+        hospitals = cur.fetchall()
+    except sqlite3.OperationalError:
+        hospitals = []
+
+    conn.close()
+    return render_template(
+        'health_admin_emergencies.html',
+        states=states,
+        districts=districts,
+        state=state,
+        district=district,
+        status=status,
+        assigned=assigned,
+        emergencies=emergencies,
+        hospitals=hospitals,
+    )
+
+
+@app.route('/health-admin/emergencies/assign', methods=['POST'])
+def health_admin_emergencies_assign():
+    if current_role() != 'health_admin':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    emergency_id = int((request.form.get('emergency_id') or '0').strip() or 0)
+    hospital_id = int((request.form.get('hospital_id') or '0').strip() or 0)
+    if not emergency_id:
+        flash('Invalid emergency', 'danger')
+        return redirect(url_for('health_admin_emergencies'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    if hospital_id:
+        cur.execute(
+            'UPDATE emergencies SET hospital_id = ?, assigned_at = ? WHERE id = ?',
+            (hospital_id, datetime.utcnow().isoformat(), emergency_id),
+        )
+        conn.commit()
+        flash('Emergency assigned to hospital.', 'success')
+    else:
+        cur.execute(
+            'UPDATE emergencies SET hospital_id = NULL WHERE id = ?',
+            (emergency_id,),
+        )
+        conn.commit()
+        flash('Emergency unassigned.', 'info')
+
+    conn.close()
+    return redirect(url_for('health_admin_emergencies'))
+
+
 # Utility: generate unique health ID
 def generate_health_id():
     # Short UUID-based ID, e.g., H-3F9C-82B1
@@ -580,6 +1865,8 @@ def generate_health_id():
 # Utility: create QR code for health ID
 def generate_health_qr(health_id):
     qr_path = os.path.join(QR_FOLDER, f"{health_id}.png")
+    if not QRCODE_AVAILABLE:
+        return None
     if not os.path.exists(qr_path):
         img = qrcode.make(health_id)
         img.save(qr_path)
@@ -1392,7 +2679,7 @@ def hospital_login():
             
             if not email or not phone:
                 flash('Email and phone number are required', 'danger')
-                return render_template('hospital_login.html', login_type='otp')
+                return render_template('hospital_login.html', login_type='otp', demo=demo_defaults())
             
             # Normalize phone number
             normalized_phone = normalize_phone(phone)
@@ -1466,7 +2753,7 @@ def hospital_login():
 
             if not email or not password:
                 flash('Email and password are required', 'danger')
-                return render_template('hospital_login.html', login_type='password')
+                return render_template('hospital_login.html', login_type='password', demo=demo_defaults())
 
             conn = get_db_connection()
             cur = conn.cursor()
@@ -1479,10 +2766,10 @@ def hospital_login():
                 flash('Logged in successfully', 'success')
                 return redirect(url_for('hospital_dashboard'))
             else:
-                flash('Invalid email or password', 'danger')
-                return render_template('hospital_login.html', login_type='password', email=email)
+                flash('Invalid email or password. Please try again.', 'danger')
+                return render_template('hospital_login.html', login_type='password', email=email, demo=demo_defaults())
 
-    return render_template('hospital_login.html')
+    return render_template('hospital_login.html', demo=demo_defaults())
 
 
 @app.route('/hospital/profile', methods=['GET', 'POST'])
@@ -1659,6 +2946,114 @@ def delete_doctor(doctor_id):
     return redirect(url_for('hospital_dashboard'))
 
 
+def _normalize_med_key(name):
+    return (name or '').strip().lower()
+
+
+def _ensure_staff_hospital():
+    hospital_id, staff_row = _staff_hospital_id()
+    if not hospital_id:
+        flash('Hospital context not found for staff account.', 'danger')
+        return None, None
+    return hospital_id, staff_row
+
+
+def _select_hospital_for_emergency(state=None, district=None):
+    """Pick the nearest available hospital based on coarse location data.
+
+    Strategy:
+    - Prefer hospitals in the same district (if provided) with at least one Available bed.
+    - Else prefer hospitals in the same state with at least one Available bed.
+    - Else fall back to any hospital in the same state.
+    - Else fall back to any hospital.
+    """
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    district_norm = (district or '').strip().lower() or None
+    state_norm = (state or '').strip().lower() or None
+
+    where = []
+    params = []
+    if district_norm:
+        where.append('LOWER(COALESCE(h.district, \'\')) = ?')
+        params.append(district_norm)
+    if state_norm:
+        where.append('LOWER(COALESCE(h.state, \'\')) = ?')
+        params.append(state_norm)
+
+    where_clause = ('WHERE ' + ' AND '.join(where)) if where else ''
+
+    # Prefer hospitals with available beds
+    cur.execute(
+        f'''SELECT h.id, h.name, h.state, h.district,
+                  SUM(CASE WHEN b.status = 'Available' THEN 1 ELSE 0 END) AS available_beds
+           FROM hospitals h
+           LEFT JOIN beds b ON b.hospital_id = h.id
+           {where_clause}
+           GROUP BY h.id
+           ORDER BY available_beds DESC, h.id ASC
+           LIMIT 1''',
+        tuple(params),
+    )
+    row = cur.fetchone()
+
+    # If the best match has no beds, relax to state-only and then to any
+    if row and (row['available_beds'] or 0) > 0:
+        conn.close()
+        return row['id']
+
+    if state_norm:
+        cur.execute(
+            '''SELECT h.id
+               FROM hospitals h
+               LEFT JOIN beds b ON b.hospital_id = h.id
+               WHERE LOWER(COALESCE(h.state, '')) = ?
+               GROUP BY h.id
+               ORDER BY SUM(CASE WHEN b.status = 'Available' THEN 1 ELSE 0 END) DESC, h.id ASC
+               LIMIT 1''',
+            (state_norm,),
+        )
+        row2 = cur.fetchone()
+        if row2:
+            conn.close()
+            return row2['id']
+
+    cur.execute(
+        '''SELECT h.id
+           FROM hospitals h
+           LEFT JOIN beds b ON b.hospital_id = h.id
+           GROUP BY h.id
+           ORDER BY SUM(CASE WHEN b.status = 'Available' THEN 1 ELSE 0 END) DESC, h.id ASC
+           LIMIT 1'''
+    )
+    row3 = cur.fetchone()
+    conn.close()
+    return (row3['id'] if row3 else None)
+
+
+@app.context_processor
+def inject_staff_notifications():
+    """Expose staff notification counters to all templates."""
+    data = {}
+    try:
+        if current_role() == 'staff':
+            hospital_id, _ = _staff_hospital_id()
+            if hospital_id:
+                conn = get_db_connection()
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT COUNT(*) AS c FROM emergencies WHERE hospital_id = ? AND COALESCE(seen_by_hospital, 0) = 0",
+                    (hospital_id,),
+                )
+                data['unseen_emergencies'] = cur.fetchone()['c'] or 0
+                conn.close()
+    except Exception:
+        # Never break rendering due to notification logic
+        pass
+    return data
+
+
 @app.route('/hospital/logout')
 def hospital_logout():
     session.clear()
@@ -1704,6 +3099,140 @@ def hospital_dashboard():
     cur.execute('SELECT COUNT(*) AS c FROM emergencies')
     emergency_count = cur.fetchone()['c']
 
+    # Inventory stats
+    inventory_count = 0
+    low_stock_count = 0
+    low_stock_items = []
+    try:
+        cur.execute('SELECT COUNT(*) AS c FROM inventory_items WHERE hospital_id = ?', (hospital_id,))
+        inventory_count = cur.fetchone()['c']
+        cur.execute(
+            '''SELECT COUNT(*) AS c
+               FROM inventory_items
+               WHERE hospital_id = ? AND quantity <= reorder_level''',
+            (hospital_id,),
+        )
+        low_stock_count = cur.fetchone()['c']
+
+        cur.execute(
+            '''SELECT item_name, quantity, unit, reorder_level
+               FROM inventory_items
+               WHERE hospital_id = ? AND quantity <= reorder_level
+               ORDER BY (reorder_level - quantity) DESC, item_name ASC
+               LIMIT 8''',
+            (hospital_id,),
+        )
+        low_stock_items = cur.fetchall()
+    except sqlite3.OperationalError:
+        inventory_count = 0
+        low_stock_count = 0
+        low_stock_items = []
+
+    # Beds / admissions (managed in staff panel, but summarized for hospital)
+    beds_total = 0
+    beds_available = 0
+    beds_occupied = 0
+    active_admissions = 0
+    try:
+        cur.execute('SELECT COUNT(*) AS c FROM beds WHERE hospital_id = ?', (hospital_id,))
+        beds_total = cur.fetchone()['c']
+        cur.execute("SELECT COUNT(*) AS c FROM beds WHERE hospital_id = ? AND status = 'Available'", (hospital_id,))
+        beds_available = cur.fetchone()['c']
+        cur.execute("SELECT COUNT(*) AS c FROM beds WHERE hospital_id = ? AND status = 'Occupied'", (hospital_id,))
+        beds_occupied = cur.fetchone()['c']
+        cur.execute("SELECT COUNT(*) AS c FROM admissions WHERE hospital_id = ? AND status = 'Active'", (hospital_id,))
+        active_admissions = cur.fetchone()['c']
+    except sqlite3.OperationalError:
+        beds_total = 0
+        beds_available = 0
+        beds_occupied = 0
+        active_admissions = 0
+
+    # Staff stats
+    staff_count = 0
+    try:
+        cur.execute('SELECT COUNT(*) AS c FROM staff WHERE hospital_id = ?', (hospital_id,))
+        staff_count = cur.fetchone()['c']
+    except sqlite3.OperationalError:
+        staff_count = 0
+
+    # Emergencies assigned to this hospital
+    assigned_emergency_count = 0
+    unseen_assigned_emergency_count = 0
+    recent_emergencies = []
+    emergency_status_counts = []
+    emergency_priority_counts = []
+    emergency_avg_response_minutes = None
+    try:
+        cur.execute('SELECT COUNT(*) AS c FROM emergencies WHERE hospital_id = ?', (hospital_id,))
+        assigned_emergency_count = cur.fetchone()['c']
+        cur.execute(
+            'SELECT COUNT(*) AS c FROM emergencies WHERE hospital_id = ? AND COALESCE(seen_by_hospital, 0) = 0',
+            (hospital_id,),
+        )
+        unseen_assigned_emergency_count = cur.fetchone()['c']
+
+        cur.execute(
+            '''SELECT COALESCE(status, 'Unknown') AS status, COUNT(*) AS c
+               FROM emergencies
+               WHERE hospital_id = ?
+               GROUP BY COALESCE(status, 'Unknown')
+               ORDER BY c DESC''',
+            (hospital_id,),
+        )
+        emergency_status_counts = cur.fetchall()
+
+        cur.execute(
+            '''SELECT COALESCE(priority, 'Unknown') AS priority, COUNT(*) AS c
+               FROM emergencies
+               WHERE hospital_id = ?
+               GROUP BY COALESCE(priority, 'Unknown')
+               ORDER BY c DESC''',
+            (hospital_id,),
+        )
+        emergency_priority_counts = cur.fetchall()
+
+        cur.execute(
+            '''SELECT AVG(response_time_minutes) AS avg_mins
+               FROM emergencies
+               WHERE hospital_id = ? AND response_time_minutes IS NOT NULL''',
+            (hospital_id,),
+        )
+        emergency_avg_response_minutes = cur.fetchone()['avg_mins']
+
+        cur.execute(
+            '''SELECT id, name, phone, location, status, requested_at, priority, state, district
+               FROM emergencies
+               WHERE hospital_id = ?
+               ORDER BY requested_at DESC
+               LIMIT 8''',
+            (hospital_id,),
+        )
+        recent_emergencies = cur.fetchall()
+    except sqlite3.OperationalError:
+        assigned_emergency_count = 0
+        unseen_assigned_emergency_count = 0
+        recent_emergencies = []
+        emergency_status_counts = []
+        emergency_priority_counts = []
+        emergency_avg_response_minutes = None
+
+    # Recent staff activity
+    recent_staff_logs = []
+    try:
+        cur.execute(
+            '''SELECT l.created_at, l.action, l.details, s.name as staff_name
+               FROM staff_activity_log l
+               JOIN staff s ON l.staff_id = s.id
+               WHERE l.hospital_id = ?
+               ORDER BY l.created_at DESC
+               LIMIT 8''',
+            (hospital_id,),
+        )
+        recent_staff_logs = cur.fetchall()
+    except sqlite3.OperationalError:
+        recent_staff_logs = []
+
     # Get doctor list
     cur.execute('SELECT * FROM doctors WHERE hospital_id = ?', (hospital_id,))
     doctors = cur.fetchall()
@@ -1743,10 +3272,391 @@ def hospital_dashboard():
         doctors_count=doctors_count,
         patients_count=patients_count,
         emergency_count=emergency_count,
+        inventory_count=inventory_count,
+        low_stock_count=low_stock_count,
+        low_stock_items=low_stock_items,
+        beds_total=beds_total,
+        beds_available=beds_available,
+        beds_occupied=beds_occupied,
+        active_admissions=active_admissions,
+        staff_count=staff_count,
+        assigned_emergency_count=assigned_emergency_count,
+        unseen_assigned_emergency_count=unseen_assigned_emergency_count,
+        recent_emergencies=recent_emergencies,
+        emergency_status_counts=emergency_status_counts,
+        emergency_priority_counts=emergency_priority_counts,
+        emergency_avg_response_minutes=emergency_avg_response_minutes,
+        recent_staff_logs=recent_staff_logs,
         doctors=doctors,
         patients=patients,
         records=records,
     )
+
+
+@app.route('/hospital/emergencies')
+def hospital_emergencies():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    status = (request.args.get('status') or '').strip()
+    show = (request.args.get('show') or '').strip()
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    where = ['hospital_id = ?']
+    params = [hospital_id]
+    if status:
+        where.append('COALESCE(status, \'\') = ?')
+        params.append(status)
+    if show == 'unseen':
+        where.append('COALESCE(seen_by_hospital, 0) = 0')
+
+    where_sql = ' WHERE ' + ' AND '.join(where)
+
+    emergencies = []
+    try:
+        cur.execute(
+            f'''SELECT id, name, phone, location, status, requested_at, priority, state, district,
+                       COALESCE(seen_by_hospital, 0) AS seen_by_hospital,
+                       response_time_minutes
+                FROM emergencies
+                {where_sql}
+                ORDER BY requested_at DESC
+                LIMIT 300''',
+            tuple(params),
+        )
+        emergencies = cur.fetchall()
+    except sqlite3.OperationalError:
+        emergencies = []
+
+    conn.close()
+    return render_template('hospital_emergencies.html', emergencies=emergencies, status=status, show=show)
+
+
+@app.route('/hospital/emergencies/mark_seen', methods=['POST'])
+def hospital_emergencies_mark_seen():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    emergency_id = int((request.form.get('emergency_id') or '0').strip() or 0)
+    if not emergency_id:
+        flash('Invalid emergency', 'danger')
+        return redirect(url_for('hospital_emergencies'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('SELECT id FROM emergencies WHERE id = ? AND hospital_id = ?', (emergency_id, hospital_id))
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        flash('Emergency not found.', 'warning')
+        return redirect(url_for('hospital_emergencies'))
+
+    cur.execute('UPDATE emergencies SET seen_by_hospital = 1 WHERE id = ? AND hospital_id = ?', (emergency_id, hospital_id))
+    conn.commit()
+    conn.close()
+    flash('Marked as seen.', 'success')
+    return redirect(url_for('hospital_emergencies'))
+
+
+@app.route('/hospital/emergencies/update', methods=['POST'])
+def hospital_emergencies_update():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    emergency_id = int((request.form.get('emergency_id') or '0').strip() or 0)
+    status = (request.form.get('status') or '').strip()
+    response_time_raw = (request.form.get('response_time_minutes') or '').strip()
+
+    if not emergency_id:
+        flash('Invalid emergency', 'danger')
+        return redirect(url_for('hospital_emergencies'))
+
+    response_time_minutes = None
+    if response_time_raw and response_time_raw.lstrip('-').isdigit():
+        response_time_minutes = int(response_time_raw)
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('SELECT id FROM emergencies WHERE id = ? AND hospital_id = ?', (emergency_id, hospital_id))
+    row = cur.fetchone()
+    if not row:
+        conn.close()
+        flash('Emergency not found.', 'warning')
+        return redirect(url_for('hospital_emergencies'))
+
+    if status:
+        cur.execute(
+            'UPDATE emergencies SET status = ?, response_time_minutes = COALESCE(?, response_time_minutes) WHERE id = ? AND hospital_id = ?',
+            (status, response_time_minutes, emergency_id, hospital_id),
+        )
+    else:
+        cur.execute(
+            'UPDATE emergencies SET response_time_minutes = COALESCE(?, response_time_minutes) WHERE id = ? AND hospital_id = ?',
+            (response_time_minutes, emergency_id, hospital_id),
+        )
+    conn.commit()
+    conn.close()
+    flash('Emergency updated.', 'success')
+    return redirect(url_for('hospital_emergencies') + f"#e-{emergency_id}")
+
+
+@app.route('/hospital/emergencies/export/csv')
+def hospital_emergencies_export_csv():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            '''SELECT id, name, phone, location, status, requested_at, priority, state, district,
+                      COALESCE(seen_by_hospital, 0) AS seen_by_hospital, response_time_minutes
+               FROM emergencies
+               WHERE hospital_id = ?
+               ORDER BY requested_at DESC''',
+            (hospital_id,),
+        )
+        rows = cur.fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    conn.close()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        'ID', 'Name', 'Phone', 'Location', 'Status', 'Priority', 'State', 'District', 'Requested At', 'Seen', 'Response Time (mins)'
+    ])
+    for r in rows:
+        writer.writerow([
+            r['id'], r['name'] or '', r['phone'] or '', r['location'] or '', r['status'] or '', r['priority'] or '',
+            r['state'] or '', r['district'] or '', r['requested_at'] or '', (r['seen_by_hospital'] or 0), r['response_time_minutes'] or ''
+        ])
+
+    csv_data = output.getvalue()
+    output.close()
+    filename = 'hospital_emergencies.csv'
+    response = Response(csv_data, mimetype='text/csv')
+    response.headers['Content-Disposition'] = f'attachment; filename={filename}'
+    return response
+
+
+@app.route('/hospital/inventory')
+def hospital_inventory():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    try:
+        cur.execute(
+            '''SELECT *
+               FROM inventory_items
+               WHERE hospital_id = ?
+               ORDER BY (quantity <= reorder_level) DESC, item_name ASC''',
+            (hospital_id,),
+        )
+        items = cur.fetchall()
+    except sqlite3.OperationalError:
+        conn.close()
+        flash('Inventory system is not initialized in the database.', 'danger')
+        return redirect(url_for('hospital_dashboard'))
+
+    conn.close()
+    return render_template('hospital_inventory.html', items=items)
+
+
+@app.route('/hospital/inventory/add', methods=['POST'])
+def hospital_inventory_add():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    item_name = (request.form.get('item_name') or '').strip()
+    medicine_type = (request.form.get('medicine_type') or '').strip() or None
+    strength_raw = (request.form.get('strength_mg') or '').strip()
+    strength_mg = float(strength_raw) if strength_raw and strength_raw.replace('.', '', 1).isdigit() else None
+    category = (request.form.get('category') or '').strip() or None
+    unit = (request.form.get('unit') or '').strip() or None
+    notes = (request.form.get('notes') or '').strip() or None
+
+    quantity_raw = (request.form.get('quantity') or '').strip()
+    reorder_raw = (request.form.get('reorder_level') or '').strip()
+
+    if not item_name:
+        flash('Item name is required', 'danger')
+        return redirect(url_for('hospital_inventory'))
+
+    quantity = int(quantity_raw) if quantity_raw.lstrip('-').isdigit() else 0
+    reorder_level = int(reorder_raw) if reorder_raw.isdigit() else 0
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            '''INSERT INTO inventory_items (hospital_id, item_name, medicine_type, strength_mg, category, quantity, unit, reorder_level, last_updated, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (hospital_id, item_name, medicine_type, strength_mg, category, quantity, unit, reorder_level, datetime.now().isoformat(), notes),
+        )
+        conn.commit()
+        flash('Inventory item added.', 'success')
+    except sqlite3.IntegrityError:
+        # Item exists for this hospital; update instead of error.
+        cur.execute(
+            '''UPDATE inventory_items
+               SET medicine_type = ?, strength_mg = ?, category = ?, quantity = ?, unit = ?, reorder_level = ?, last_updated = ?, notes = ?
+               WHERE hospital_id = ? AND item_name = ?''',
+            (medicine_type, strength_mg, category, quantity, unit, reorder_level, datetime.now().isoformat(), notes, hospital_id, item_name),
+        )
+        conn.commit()
+        flash('Item already existed. Updated the existing item.', 'info')
+    finally:
+        conn.close()
+
+    return redirect(url_for('hospital_inventory'))
+
+
+@app.route('/hospital/inventory/update/<int:item_id>', methods=['POST'])
+def hospital_inventory_update(item_id):
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    quantity_raw = (request.form.get('quantity') or '').strip()
+    reorder_raw = (request.form.get('reorder_level') or '').strip()
+    unit = (request.form.get('unit') or '').strip() or None
+    category = (request.form.get('category') or '').strip() or None
+    medicine_type = (request.form.get('medicine_type') or '').strip() or None
+    strength_raw = (request.form.get('strength_mg') or '').strip()
+    strength_mg = float(strength_raw) if strength_raw and strength_raw.replace('.', '', 1).isdigit() else None
+    notes = (request.form.get('notes') or '').strip() or None
+
+    quantity = int(quantity_raw) if quantity_raw.lstrip('-').isdigit() else 0
+    reorder_level = int(reorder_raw) if reorder_raw.isdigit() else 0
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('SELECT id FROM inventory_items WHERE id = ? AND hospital_id = ?', (item_id, hospital_id))
+    item = cur.fetchone()
+    if not item:
+        conn.close()
+        flash('Inventory item not found.', 'warning')
+        return redirect(url_for('hospital_inventory'))
+
+    cur.execute(
+        '''UPDATE inventory_items
+           SET medicine_type = ?, strength_mg = ?, category = ?, quantity = ?, unit = ?, reorder_level = ?, last_updated = ?, notes = ?
+           WHERE id = ? AND hospital_id = ?''',
+        (medicine_type, strength_mg, category, quantity, unit, reorder_level, datetime.now().isoformat(), notes, item_id, hospital_id),
+    )
+    conn.commit()
+    conn.close()
+
+    flash('Inventory item updated.', 'success')
+    return redirect(url_for('hospital_inventory'))
+
+
+@app.route('/hospital/inventory/delete/<int:item_id>', methods=['POST'])
+def hospital_inventory_delete(item_id):
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('DELETE FROM inventory_items WHERE id = ? AND hospital_id = ?', (item_id, hospital_id))
+    conn.commit()
+    conn.close()
+
+    flash('Inventory item deleted.', 'success')
+    return redirect(url_for('hospital_inventory'))
+
+
+@app.route('/hospital/staff')
+def hospital_staff():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    try:
+        cur.execute('SELECT * FROM staff WHERE hospital_id = ? ORDER BY id DESC', (hospital_id,))
+        staff_rows = cur.fetchall()
+    except sqlite3.OperationalError:
+        conn.close()
+        flash('Staff system is not initialized in the database.', 'danger')
+        return redirect(url_for('hospital_dashboard'))
+
+    conn.close()
+    return render_template('hospital_staff.html', staff=staff_rows)
+
+
+@app.route('/hospital/staff/add', methods=['POST'])
+def hospital_staff_add():
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    name = (request.form.get('name') or '').strip()
+    email = (request.form.get('email') or '').strip().lower()
+    password = (request.form.get('password') or '').strip()
+    role_title = (request.form.get('role_title') or '').strip() or None
+
+    if not name or not email or not password:
+        flash('Name, email and password are required', 'danger')
+        return redirect(url_for('hospital_staff'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            'INSERT INTO staff (hospital_id, name, email, password, role_title) VALUES (?, ?, ?, ?, ?)',
+            (hospital_id, name, email, password, role_title),
+        )
+        conn.commit()
+        flash('Staff account created.', 'success')
+    except sqlite3.IntegrityError:
+        flash('Staff with this email already exists.', 'danger')
+    finally:
+        conn.close()
+
+    return redirect(url_for('hospital_staff'))
+
+
+@app.route('/hospital/staff/delete/<int:staff_id>', methods=['POST'])
+def hospital_staff_delete(staff_id):
+    if current_role() != 'hospital':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('DELETE FROM staff WHERE id = ? AND hospital_id = ?', (staff_id, hospital_id))
+    conn.commit()
+    conn.close()
+
+    flash('Staff account deleted.', 'success')
+    return redirect(url_for('hospital_staff'))
 
 
 @app.route('/hospital/patient/<int:user_id>')
@@ -1823,8 +3733,64 @@ def add_doctor():
 @app.route('/doctor/login', methods=['GET', 'POST'])
 def doctor_login():
     if request.method == 'POST':
+        account_type = request.form.get('account_type', 'doctor')
         login_type = request.form.get('login_type', 'password')
         print(f"[DEBUG] Doctor login - login_type: {login_type}, form data: {dict(request.form)}")
+
+        # Staff login (through doctor login page)
+        if account_type == 'staff':
+            email = request.form.get('email', '').strip().lower()
+            password = request.form.get('password', '').strip()
+
+            if not email or not password:
+                flash('Email and password are required', 'danger')
+                return render_template('doctor_login.html', account_type='staff', login_type='password', email=email, demo=demo_defaults())
+
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute('SELECT * FROM staff WHERE email = ?', (email,))
+            staff_row = cur.fetchone()
+            if not staff_row:
+                # If user is trying demo staff credentials, auto-create demo staff on first login.
+                demo = demo_defaults()
+                demo_staff_email = (demo.get('staff_email') or '').strip().lower()
+                demo_staff_password = (demo.get('staff_password') or '').strip()
+                if email == demo_staff_email and password == demo_staff_password:
+                    # Ensure demo hospital exists
+                    demo_hospital_email = (demo.get('hospital_email') or '').strip().lower()
+                    cur.execute('SELECT id FROM hospitals WHERE LOWER(email) = ?', (demo_hospital_email,))
+                    hosp = cur.fetchone()
+                    if not hosp:
+                        cur.execute(
+                            'INSERT INTO hospitals (name, reg_no, email, password, state, district) VALUES (?, ?, ?, ?, ?, ?)',
+                            ('Demo Hospital', 'DEMO-HOSP-0001', demo_hospital_email, demo.get('hospital_password') or 'admin123', None, None),
+                        )
+                        hospital_id = cur.lastrowid
+                    else:
+                        hospital_id = hosp['id']
+
+                    cur.execute(
+                        'INSERT INTO staff (hospital_id, name, email, password, role_title) VALUES (?, ?, ?, ?, ?)',
+                        (hospital_id, 'Demo Staff', demo_staff_email, demo_staff_password, 'Reception'),
+                    )
+                    conn.commit()
+                    cur.execute('SELECT * FROM staff WHERE email = ?', (email,))
+                    staff_row = cur.fetchone()
+
+                if not staff_row:
+                    conn.close()
+                    flash('Staff account not found. Ask your hospital admin to create your staff account.', 'danger')
+                    return render_template('doctor_login.html', account_type='staff', login_type='password', email=email, demo=demo_defaults())
+
+            if staff_row['password'] != password:
+                conn.close()
+                flash('Incorrect password for staff account.', 'danger')
+                return render_template('doctor_login.html', account_type='staff', login_type='password', email=email, demo=demo_defaults())
+
+            conn.close()
+            login_user('staff', staff_row['id'])
+            flash('Logged in successfully', 'success')
+            return redirect(url_for('staff_dashboard'))
         
         if login_type == 'otp':
             # OTP login
@@ -1834,7 +3800,7 @@ def doctor_login():
             
             if not email or not phone:
                 flash('Email and phone number are required', 'danger')
-                return render_template('doctor_login.html', login_type='otp')
+                return render_template('doctor_login.html', login_type='otp', demo=demo_defaults())
             
             # Normalize phone number
             normalized_phone = normalize_phone(phone)
@@ -1907,7 +3873,7 @@ def doctor_login():
 
             if not email or not password:
                 flash('Email and password are required', 'danger')
-                return render_template('doctor_login.html', login_type='password')
+                return render_template('doctor_login.html', login_type='password', demo=demo_defaults())
 
             conn = get_db_connection()
             cur = conn.cursor()
@@ -1920,10 +3886,893 @@ def doctor_login():
                 flash('Logged in successfully', 'success')
                 return redirect(url_for('doctor_dashboard'))
             else:
-                flash('Invalid email or password', 'danger')
-                return render_template('doctor_login.html', login_type='password', email=email)
+                flash('Invalid email or password. Please check and try again.', 'danger')
+                return render_template('doctor_login.html', login_type='password', email=email, demo=demo_defaults())
 
-    return render_template('doctor_login.html')
+    return render_template('doctor_login.html', demo=demo_defaults())
+
+
+@app.route('/staff/dashboard')
+def staff_dashboard():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    staff_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        '''SELECT s.*, h.name as hospital_name, h.reg_no as hospital_reg_no
+           FROM staff s
+           JOIN hospitals h ON s.hospital_id = h.id
+           WHERE s.id = ?''',
+        (staff_id,),
+    )
+    staff_row = cur.fetchone()
+    conn.close()
+
+    return redirect(url_for('staff_home'))
+
+
+def _get_staff_context():
+    staff_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        '''SELECT s.*, h.name as hospital_name, h.reg_no as hospital_reg_no
+           FROM staff s
+           JOIN hospitals h ON s.hospital_id = h.id
+           WHERE s.id = ?''',
+        (staff_id,),
+    )
+    staff_row = cur.fetchone()
+    conn.close()
+    return staff_row
+
+
+def _staff_hospital_id():
+    st = _get_staff_context()
+    return (st['hospital_id'] if st else None), st
+
+
+def _log_staff_action(hospital_id, staff_id, action, details=None):
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        'INSERT INTO staff_activity_log (hospital_id, staff_id, action, details, created_at) VALUES (?, ?, ?, ?, ?)',
+        (hospital_id, staff_id, action, details, datetime.utcnow().isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+
+@app.route('/staff/home')
+def staff_home():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute('SELECT COUNT(*) AS c FROM beds WHERE hospital_id = ?', (hospital_id,))
+    beds_total = (cur.fetchone()['c'] or 0)
+    cur.execute("SELECT COUNT(*) AS c FROM beds WHERE hospital_id = ? AND status = 'Available'", (hospital_id,))
+    beds_available = (cur.fetchone()['c'] or 0)
+    cur.execute("SELECT COUNT(*) AS c FROM admissions WHERE hospital_id = ? AND status = 'Active'", (hospital_id,))
+    active_admissions = (cur.fetchone()['c'] or 0)
+    cur.execute('SELECT COUNT(*) AS c FROM inventory_items WHERE hospital_id = ?', (hospital_id,))
+    inventory_count = (cur.fetchone()['c'] or 0)
+
+    conn.close()
+
+    return render_template(
+        'staff/home.html',
+        staff=staff_row,
+        beds_total=beds_total,
+        beds_available=beds_available,
+        active_admissions=active_admissions,
+        inventory_count=inventory_count,
+        active_page='home',
+    )
+
+
+@app.route('/staff/tasks/add', methods=['POST'])
+def staff_task_add():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+    return redirect(url_for('staff_home'))
+
+
+@app.route('/staff/tasks/toggle/<int:task_id>', methods=['POST'])
+def staff_task_toggle(task_id):
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+    return redirect(url_for('staff_home'))
+
+
+@app.route('/staff/patients', methods=['GET', 'POST'])
+def staff_patients():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    search_health_id = request.args.get('search_health_id') if request.method == 'GET' else None
+    if request.method == 'POST':
+        search_health_id = request.form.get('search_health_id', '').strip() or None
+
+    patient = None
+    records = []
+    current_status = None
+    admission = None
+    beds_available = []
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    cur.execute(
+        "SELECT id, bed_number, ward, bed_type FROM beds WHERE hospital_id = ? AND status = 'Available' ORDER BY bed_number ASC",
+        (hospital_id,),
+    )
+    beds_available = cur.fetchall()
+
+    if search_health_id:
+        cur.execute('SELECT * FROM users WHERE health_id = ?', (search_health_id.strip(),))
+        patient = cur.fetchone()
+        if patient:
+            cur.execute(
+                '''SELECT r.*, d.name as doctor_name
+                   FROM records r
+                   JOIN doctors d ON r.doctor_id = d.id
+                   WHERE r.user_id = ? AND d.hospital_id = ?
+                   ORDER BY r.date DESC''',
+                (patient['id'], hospital_id),
+            )
+            records = cur.fetchall()
+
+            cur.execute(
+                'SELECT status FROM patient_status WHERE hospital_id = ? AND user_id = ?',
+                (hospital_id, patient['id']),
+            )
+            st = cur.fetchone()
+            current_status = st['status'] if st else None
+
+            cur.execute(
+                '''SELECT a.*, b.bed_number, b.ward, b.bed_type
+                   FROM admissions a
+                   LEFT JOIN beds b ON a.bed_id = b.id
+                   WHERE a.hospital_id = ? AND a.user_id = ? AND a.status = 'Active'
+                   ORDER BY a.admitted_at DESC
+                   LIMIT 1''',
+                (hospital_id, patient['id']),
+            )
+            admission = cur.fetchone()
+        else:
+            flash('No patient found with that Health ID.', 'warning')
+
+    conn.close()
+
+    return render_template(
+        'staff/patients.html',
+        staff=staff_row,
+        patient=patient,
+        records=records,
+        search_health_id=search_health_id,
+        current_status=current_status,
+        admission=admission,
+        beds_available=beds_available,
+        active_page='patients',
+    )
+
+
+@app.route('/staff/patients/status', methods=['POST'])
+def staff_patient_status_update():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    health_id = request.form.get('health_id', '').strip()
+    status = request.form.get('status', '').strip()
+    if not health_id or not status:
+        flash('Health ID and status are required.', 'danger')
+        return redirect(url_for('staff_patients', search_health_id=health_id))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('SELECT id FROM users WHERE health_id = ?', (health_id,))
+    patient = cur.fetchone()
+    if not patient:
+        conn.close()
+        flash('Patient not found.', 'warning')
+        return redirect(url_for('staff_patients', search_health_id=health_id))
+
+    cur.execute(
+        '''INSERT INTO patient_status (hospital_id, user_id, status, updated_by_staff_id, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(hospital_id, user_id) DO UPDATE SET
+             status=excluded.status,
+             updated_by_staff_id=excluded.updated_by_staff_id,
+             updated_at=excluded.updated_at''',
+        (hospital_id, patient['id'], status, staff_id, datetime.utcnow().isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+    _log_staff_action(hospital_id, staff_id, 'Patient Status Updated', f"{health_id} -> {status}")
+    flash('Patient status updated.', 'success')
+    return redirect(url_for('staff_patients', search_health_id=health_id))
+
+
+@app.route('/staff/patients/admit', methods=['POST'])
+def staff_patient_admit():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    health_id = request.form.get('health_id', '').strip()
+    bed_id_raw = request.form.get('bed_id', '').strip() or None
+    reason = request.form.get('reason', '').strip() or None
+
+    if not health_id:
+        flash('Health ID is required.', 'danger')
+        return redirect(url_for('staff_patients'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('SELECT id FROM users WHERE health_id = ?', (health_id,))
+    patient = cur.fetchone()
+    if not patient:
+        conn.close()
+        flash('Patient not found.', 'warning')
+        return redirect(url_for('staff_patients', search_health_id=health_id))
+
+    cur.execute(
+        "SELECT id, bed_number, status FROM beds WHERE id = ? AND hospital_id = ?",
+        (bed_id_raw, hospital_id),
+    )
+    bed = cur.fetchone() if bed_id_raw else None
+    if bed_id_raw and (not bed or bed['status'] != 'Available'):
+        conn.close()
+        flash('Selected bed is not available.', 'danger')
+        return redirect(url_for('staff_patients', search_health_id=health_id))
+
+    cur.execute(
+        "SELECT id FROM admissions WHERE hospital_id = ? AND user_id = ? AND status = 'Active'",
+        (hospital_id, patient['id']),
+    )
+    existing = cur.fetchone()
+    if existing:
+        conn.close()
+        flash('Patient is already admitted.', 'warning')
+        return redirect(url_for('staff_patients', search_health_id=health_id))
+
+    admitted_at = datetime.utcnow().isoformat()
+    cur.execute(
+        '''INSERT INTO admissions (hospital_id, user_id, bed_id, status, reason, admitted_at, created_by_staff_id)
+           VALUES (?, ?, ?, 'Active', ?, ?, ?)''',
+        (hospital_id, patient['id'], bed['id'] if bed else None, reason, admitted_at, staff_id),
+    )
+    if bed:
+        cur.execute(
+            "UPDATE beds SET status = 'Occupied', updated_at = ? WHERE id = ? AND hospital_id = ?",
+            (admitted_at, bed['id'], hospital_id),
+        )
+
+    cur.execute(
+        '''INSERT INTO patient_status (hospital_id, user_id, status, updated_by_staff_id, updated_at)
+           VALUES (?, ?, 'Admitted', ?, ?)
+           ON CONFLICT(hospital_id, user_id) DO UPDATE SET
+             status=excluded.status,
+             updated_by_staff_id=excluded.updated_by_staff_id,
+             updated_at=excluded.updated_at''',
+        (hospital_id, patient['id'], staff_id, admitted_at),
+    )
+
+    conn.commit()
+    conn.close()
+
+    _log_staff_action(hospital_id, staff_id, 'Patient Admitted', f"{health_id} bed={bed['bed_number'] if bed else '-'}")
+    flash('Patient admitted successfully.', 'success')
+    return redirect(url_for('staff_patients', search_health_id=health_id))
+
+
+@app.route('/staff/patients/discharge', methods=['POST'])
+def staff_patient_discharge():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    health_id = request.form.get('health_id', '').strip()
+    if not health_id:
+        flash('Health ID is required.', 'danger')
+        return redirect(url_for('staff_patients'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute('SELECT id FROM users WHERE health_id = ?', (health_id,))
+    patient = cur.fetchone()
+    if not patient:
+        conn.close()
+        flash('Patient not found.', 'warning')
+        return redirect(url_for('staff_patients', search_health_id=health_id))
+
+    cur.execute(
+        "SELECT id, bed_id FROM admissions WHERE hospital_id = ? AND user_id = ? AND status = 'Active' ORDER BY admitted_at DESC LIMIT 1",
+        (hospital_id, patient['id']),
+    )
+    adm = cur.fetchone()
+    if not adm:
+        conn.close()
+        flash('No active admission found for this patient.', 'warning')
+        return redirect(url_for('staff_patients', search_health_id=health_id))
+
+    discharged_at = datetime.utcnow().isoformat()
+    cur.execute(
+        "UPDATE admissions SET status='Discharged', discharged_at=?, discharged_by_staff_id=? WHERE id=? AND hospital_id=?",
+        (discharged_at, staff_id, adm['id'], hospital_id),
+    )
+    if adm['bed_id']:
+        cur.execute(
+            "UPDATE beds SET status='Available', updated_at=? WHERE id=? AND hospital_id=?",
+            (discharged_at, adm['bed_id'], hospital_id),
+        )
+
+    cur.execute(
+        '''INSERT INTO patient_status (hospital_id, user_id, status, updated_by_staff_id, updated_at)
+           VALUES (?, ?, 'Discharged', ?, ?)
+           ON CONFLICT(hospital_id, user_id) DO UPDATE SET
+             status=excluded.status,
+             updated_by_staff_id=excluded.updated_by_staff_id,
+             updated_at=excluded.updated_at''',
+        (hospital_id, patient['id'], staff_id, discharged_at),
+    )
+
+    conn.commit()
+    conn.close()
+
+    _log_staff_action(hospital_id, staff_id, 'Patient Discharged', health_id)
+    flash('Patient discharged successfully.', 'success')
+    return redirect(url_for('staff_patients', search_health_id=health_id))
+
+
+@app.route('/staff/reports', methods=['GET', 'POST'])
+def staff_reports():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    search_health_id = request.args.get('search_health_id', '').strip() if request.method == 'GET' else request.form.get('search_health_id', '').strip()
+    if not search_health_id:
+        search_health_id = request.args.get('search_health_id')
+
+    patient = None
+    records = []
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    if request.method == 'POST' and request.form.get('action') == 'upload':
+        record_id = request.form.get('record_id')
+        blood_report_file = request.files.get('blood_report_file')
+        prescription_file = request.files.get('prescription_file')
+
+        cur.execute(
+            '''SELECT r.id
+               FROM records r
+               JOIN doctors d ON r.doctor_id = d.id
+               WHERE r.id = ? AND d.hospital_id = ?''',
+            (record_id, hospital_id),
+        )
+        rec = cur.fetchone()
+        if not rec:
+            conn.close()
+            flash('Visit not found in your hospital.', 'danger')
+            return redirect(url_for('staff_reports', search_health_id=search_health_id))
+
+        blood_report_filename = None
+        if blood_report_file and blood_report_file.filename:
+            blood_report_filename = f"blood_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{blood_report_file.filename}"
+            blood_report_path = os.path.join(app.config['UPLOAD_FOLDER'], blood_report_filename)
+            blood_report_file.save(blood_report_path)
+
+        prescription_filename = None
+        if prescription_file and prescription_file.filename:
+            prescription_filename = f"presc_{datetime.utcnow().strftime('%Y%m%d%H%M%S')}_{prescription_file.filename}"
+            prescription_path = os.path.join(app.config['UPLOAD_FOLDER'], prescription_filename)
+            prescription_file.save(prescription_path)
+
+        if not blood_report_filename and not prescription_filename:
+            conn.close()
+            flash('Please select at least one file to upload.', 'warning')
+            return redirect(url_for('staff_reports', search_health_id=search_health_id))
+
+        if blood_report_filename:
+            cur.execute(
+                "UPDATE records SET blood_report_filename = ?, report_filename = ? WHERE id = ?",
+                (blood_report_filename, blood_report_filename, record_id),
+            )
+        if prescription_filename:
+            cur.execute(
+                "UPDATE records SET prescription_filename = ? WHERE id = ?",
+                (prescription_filename, record_id),
+            )
+        conn.commit()
+        _log_staff_action(hospital_id, staff_id, 'Report Uploaded', f"record_id={record_id}")
+        flash('Files uploaded successfully.', 'success')
+
+    if search_health_id:
+        cur.execute('SELECT * FROM users WHERE health_id = ?', (search_health_id.strip(),))
+        patient = cur.fetchone()
+        if patient:
+            cur.execute(
+                '''SELECT r.*, d.name as doctor_name
+                   FROM records r
+                   JOIN doctors d ON r.doctor_id = d.id
+                   WHERE r.user_id = ? AND d.hospital_id = ?
+                   ORDER BY r.date DESC''',
+                (patient['id'], hospital_id),
+            )
+            records = cur.fetchall()
+        else:
+            flash('No patient found with that Health ID.', 'warning')
+
+    conn.close()
+    return render_template(
+        'staff/reports.html',
+        staff=staff_row,
+        patient=patient,
+        records=records,
+        search_health_id=search_health_id,
+        active_page='reports',
+    )
+
+
+@app.route('/staff/medicines', methods=['GET', 'POST'])
+def staff_medicines():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    if request.method == 'POST':
+        record_id = request.form.get('record_id')
+        medicine_name = _normalize_med_key(request.form.get('medicine_name'))
+        status = request.form.get('status', '').strip()
+        if record_id and medicine_name and status in ('Given', 'Pending'):
+            cur.execute(
+                '''SELECT r.id
+                   FROM records r
+                   JOIN doctors d ON r.doctor_id = d.id
+                   WHERE r.id = ? AND d.hospital_id = ?''',
+                (record_id, hospital_id),
+            )
+            rec = cur.fetchone()
+            if rec:
+                cur.execute(
+                    '''INSERT INTO medicine_administration (hospital_id, record_id, medicine_name, status, updated_by_staff_id, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(record_id, medicine_name) DO UPDATE SET
+                         status=excluded.status,
+                         updated_by_staff_id=excluded.updated_by_staff_id,
+                         updated_at=excluded.updated_at''',
+                    (hospital_id, record_id, medicine_name, status, staff_id, datetime.utcnow().isoformat()),
+                )
+                conn.commit()
+                _log_staff_action(hospital_id, staff_id, 'Medicine Status Updated', f"record_id={record_id} {medicine_name} -> {status}")
+        return redirect(url_for('staff_medicines'))
+
+    cur.execute(
+        '''SELECT r.*, u.name as patient_name, u.health_id as health_id
+           FROM records r
+           JOIN users u ON r.user_id = u.id
+           JOIN doctors d ON r.doctor_id = d.id
+           WHERE d.hospital_id = ?
+           ORDER BY r.created_at DESC
+           LIMIT 25''',
+        (hospital_id,),
+    )
+    records = cur.fetchall()
+
+    record_ids = [r['id'] for r in records]
+    admin_map = {}
+    if record_ids:
+        placeholders = ','.join('?' for _ in record_ids)
+        cur.execute(
+            f"SELECT record_id, medicine_name, status FROM medicine_administration WHERE hospital_id = ? AND record_id IN ({placeholders})",
+            (hospital_id, *record_ids),
+        )
+        for row in cur.fetchall():
+            admin_map[(row['record_id'], row['medicine_name'])] = row['status']
+
+    cur.execute(
+        'SELECT item_name, quantity, unit FROM inventory_items WHERE hospital_id = ?',
+        (hospital_id,),
+    )
+    inv_map = {}
+    for it in cur.fetchall():
+        inv_map[_normalize_med_key(it['item_name'])] = dict(it)
+
+    conn.close()
+    return render_template(
+        'staff/medicines.html',
+        staff=staff_row,
+        records=records,
+        admin_map=admin_map,
+        inv_map=inv_map,
+        active_page='medicines',
+    )
+
+
+@app.route('/staff/emergencies', methods=['GET', 'POST'])
+def staff_emergencies():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    if request.method == 'POST':
+        # Staff intake for walk-in / phone call emergencies (hospital-scoped)
+        name = request.form.get('name')
+        phone = request.form.get('phone')
+        location = request.form.get('location')
+        symptoms = request.form.get('symptoms', '')
+
+        if not location:
+            conn.close()
+            flash('Location is required.', 'danger')
+            return redirect(url_for('staff_emergencies'))
+
+        now = datetime.utcnow().isoformat()
+        cur.execute(
+            '''INSERT INTO emergencies (user_id, name, phone, location, status, requested_at,
+               response_time_minutes, priority, severity, prediction_score, symptoms, age,
+               state, district, zone, day, time_slot, emergency_type, weather,
+               hospital_id, assigned_at, seen_by_hospital)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (
+                None,
+                name,
+                phone,
+                location,
+                'Emergency Reported (Staff Intake)',
+                now,
+                None,
+                'High',
+                None,
+                None,
+                symptoms,
+                None,
+                None,
+                None,
+                None,
+                datetime.now().strftime('%A'),
+                None,
+                None,
+                None,
+                hospital_id,
+                now,
+                1,
+            ),
+        )
+        conn.commit()
+        _log_staff_action(hospital_id, staff_row['id'], 'Emergency Created', location)
+        flash('Emergency created for your hospital.', 'success')
+
+    # Mark unseen emergencies as seen when staff opens this page
+    cur.execute(
+        "UPDATE emergencies SET seen_by_hospital = 1 WHERE hospital_id = ? AND COALESCE(seen_by_hospital, 0) = 0",
+        (hospital_id,),
+    )
+    conn.commit()
+
+    cur.execute(
+        'SELECT * FROM emergencies WHERE hospital_id = ? ORDER BY requested_at DESC LIMIT 100',
+        (hospital_id,),
+    )
+    emergencies = cur.fetchall()
+    conn.close()
+
+    return render_template(
+        'staff/emergencies.html',
+        staff=staff_row,
+        emergencies=emergencies,
+        active_page='emergencies',
+    )
+
+
+@app.route('/staff/logs')
+def staff_logs():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        '''SELECT l.*, s.name AS staff_name
+           FROM staff_activity_log l
+           JOIN staff s ON l.staff_id = s.id
+           WHERE l.hospital_id = ?
+           ORDER BY l.created_at DESC
+           LIMIT 100''',
+        (hospital_id,),
+    )
+    logs = cur.fetchall()
+    conn.close()
+    return render_template('staff/logs.html', staff=staff_row, logs=logs, active_page='logs')
+
+
+@app.route('/staff/settings', methods=['GET', 'POST'])
+def staff_settings():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    if request.method == 'POST':
+        conn = get_db_connection()
+        cur = conn.cursor()
+
+        if 'current_password' in request.form and 'new_password' in request.form:
+            current_password = request.form.get('current_password', '').strip()
+            new_password = request.form.get('new_password', '').strip()
+
+            cur.execute('SELECT password FROM staff WHERE id = ? AND hospital_id = ?', (staff_id, hospital_id))
+            row = cur.fetchone()
+            if not row or row['password'] != current_password:
+                conn.close()
+                flash('Current password is incorrect.', 'danger')
+                return redirect(url_for('staff_settings'))
+
+            cur.execute('UPDATE staff SET password = ? WHERE id = ? AND hospital_id = ?', (new_password, staff_id, hospital_id))
+            conn.commit()
+            conn.close()
+            _log_staff_action(hospital_id, staff_id, 'Password Changed', None)
+            flash('Password updated.', 'success')
+            return redirect(url_for('staff_settings'))
+
+        name = request.form.get('name', '').strip()
+        role_title = request.form.get('role_title', '').strip() or None
+        if not name:
+            conn.close()
+            flash('Name is required.', 'danger')
+            return redirect(url_for('staff_settings'))
+
+        cur.execute(
+            'UPDATE staff SET name = ?, role_title = ? WHERE id = ? AND hospital_id = ?',
+            (name, role_title, staff_id, hospital_id),
+        )
+        conn.commit()
+        conn.close()
+        _log_staff_action(hospital_id, staff_id, 'Profile Updated', None)
+        flash('Profile updated.', 'success')
+        return redirect(url_for('staff_settings'))
+
+    return render_template('staff/settings.html', staff=staff_row, active_page='settings')
+
+
+@app.route('/staff/uploads', methods=['GET', 'POST'])
+def staff_uploads():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+    return redirect(url_for('staff_home'))
+
+
+@app.route('/staff/inventory', methods=['GET', 'POST'])
+def staff_inventory():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    if request.method == 'POST':
+        action = request.form.get('action', 'save').strip()
+        if action == 'save':
+            item_name = request.form.get('item_name', '').strip()
+            if not item_name:
+                conn.close()
+                flash('Item name is required.', 'danger')
+                return redirect(url_for('staff_inventory'))
+
+            quantity_raw = request.form.get('quantity', '0').strip()
+            reorder_raw = request.form.get('reorder_level', '0').strip()
+            quantity = int(quantity_raw) if quantity_raw.lstrip('-').isdigit() else 0
+            reorder_level = int(reorder_raw) if reorder_raw.isdigit() else 0
+            unit = request.form.get('unit', '').strip() or None
+            category = request.form.get('category', '').strip() or None
+            medicine_type = request.form.get('medicine_type', '').strip() or None
+            strength_mg_raw = request.form.get('strength_mg', '').strip()
+            strength_mg = float(strength_mg_raw) if strength_mg_raw else None
+            notes = request.form.get('notes', '').strip() or None
+
+            now = datetime.utcnow().isoformat()
+            cur.execute(
+                '''INSERT INTO inventory_items (hospital_id, item_name, medicine_type, strength_mg, category, quantity, unit, reorder_level, last_updated, notes)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(hospital_id, item_name) DO UPDATE SET
+                     medicine_type=excluded.medicine_type,
+                     strength_mg=excluded.strength_mg,
+                     category=excluded.category,
+                     quantity=excluded.quantity,
+                     unit=excluded.unit,
+                     reorder_level=excluded.reorder_level,
+                     last_updated=excluded.last_updated,
+                     notes=excluded.notes''',
+                (hospital_id, item_name, medicine_type, strength_mg, category, quantity, unit, reorder_level, now, notes),
+            )
+            conn.commit()
+            _log_staff_action(hospital_id, staff_id, 'Inventory Saved', item_name)
+            flash('Inventory item saved.', 'success')
+        elif action == 'update':
+            item_id = request.form.get('item_id')
+            qty_raw = request.form.get('quantity', '0').strip()
+            quantity = int(qty_raw) if qty_raw.lstrip('-').isdigit() else 0
+            now = datetime.utcnow().isoformat()
+            cur.execute(
+                'UPDATE inventory_items SET quantity = ?, last_updated = ? WHERE id = ? AND hospital_id = ?',
+                (quantity, now, item_id, hospital_id),
+            )
+            conn.commit()
+            _log_staff_action(hospital_id, staff_id, 'Inventory Quantity Updated', f"item_id={item_id} qty={quantity}")
+            flash('Quantity updated.', 'success')
+
+        conn.close()
+        return redirect(url_for('staff_inventory'))
+
+    cur.execute(
+        'SELECT * FROM inventory_items WHERE hospital_id = ? ORDER BY item_name ASC',
+        (hospital_id,),
+    )
+    items = cur.fetchall()
+    conn.close()
+    return render_template('staff/inventory.html', staff=staff_row, items=items, active_page='inventory')
+
+
+@app.route('/staff/beds', methods=['GET', 'POST'])
+def staff_beds():
+    if current_role() != 'staff':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    hospital_id, staff_row = _ensure_staff_hospital()
+    if not hospital_id:
+        return redirect(url_for('index'))
+
+    staff_id = staff_row['id']
+    conn = get_db_connection()
+    cur = conn.cursor()
+
+    if request.method == 'POST':
+        action = request.form.get('action', 'add').strip()
+        now = datetime.utcnow().isoformat()
+        if action == 'add':
+            bed_number = request.form.get('bed_number', '').strip()
+            ward = request.form.get('ward', '').strip() or None
+            bed_type = request.form.get('bed_type', '').strip() or None
+            status = request.form.get('status', 'Available').strip() or 'Available'
+            notes = request.form.get('notes', '').strip() or None
+            if not bed_number:
+                conn.close()
+                flash('Bed number is required.', 'danger')
+                return redirect(url_for('staff_beds'))
+
+            try:
+                cur.execute(
+                    '''INSERT INTO beds (hospital_id, bed_number, ward, bed_type, status, notes, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                    (hospital_id, bed_number, ward, bed_type, status, notes, now, now),
+                )
+                conn.commit()
+                _log_staff_action(hospital_id, staff_id, 'Bed Added', bed_number)
+                flash('Bed added.', 'success')
+            except sqlite3.IntegrityError:
+                conn.close()
+                flash('Bed number already exists.', 'danger')
+                return redirect(url_for('staff_beds'))
+
+        elif action == 'update':
+            bed_id = request.form.get('bed_id')
+            status = request.form.get('status', '').strip()
+            ward = request.form.get('ward', '').strip() or None
+            bed_type = request.form.get('bed_type', '').strip() or None
+            notes = request.form.get('notes', '').strip() or None
+            cur.execute(
+                '''UPDATE beds SET status = ?, ward = ?, bed_type = ?, notes = ?, updated_at = ?
+                   WHERE id = ? AND hospital_id = ?''',
+                (status, ward, bed_type, notes, now, bed_id, hospital_id),
+            )
+            conn.commit()
+            _log_staff_action(hospital_id, staff_id, 'Bed Updated', f"bed_id={bed_id}")
+            flash('Bed updated.', 'success')
+
+        elif action == 'delete':
+            bed_id = request.form.get('bed_id')
+            cur.execute(
+                "SELECT COUNT(*) AS c FROM admissions WHERE hospital_id = ? AND bed_id = ? AND status = 'Active'",
+                (hospital_id, bed_id),
+            )
+            in_use = (cur.fetchone()['c'] or 0)
+            if in_use:
+                conn.close()
+                flash('Cannot delete a bed that is currently assigned to an active admission.', 'danger')
+                return redirect(url_for('staff_beds'))
+            cur.execute('DELETE FROM beds WHERE id = ? AND hospital_id = ?', (bed_id, hospital_id))
+            conn.commit()
+            _log_staff_action(hospital_id, staff_id, 'Bed Deleted', f"bed_id={bed_id}")
+            flash('Bed deleted.', 'success')
+
+        conn.close()
+        return redirect(url_for('staff_beds'))
+
+    cur.execute('SELECT * FROM beds WHERE hospital_id = ? ORDER BY bed_number ASC', (hospital_id,))
+    beds = cur.fetchall()
+    conn.close()
+    return render_template('staff/beds.html', staff=staff_row, beds=beds, active_page='beds')
+
+
+@app.route('/staff/logout')
+def staff_logout():
+    session.clear()
+    flash('Logged out successfully', 'info')
+    return redirect(url_for('index'))
 
 
 @app.route('/doctor/forgot_password', methods=['GET', 'POST'])
@@ -2084,6 +4933,7 @@ def doctor_dashboard():
 
     patient = None
     records = []
+    inventory_medicines = []
 
     # Calculate statistics for this doctor
     cur.execute(
@@ -2137,12 +4987,35 @@ def doctor_dashboard():
 
     conn.close()
 
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute('SELECT hospital_id FROM doctors WHERE id = ?', (doctor_id,))
+        doc = cur.fetchone()
+        hospital_id = doc['hospital_id'] if doc else None
+        if hospital_id is not None:
+            cur.execute(
+                '''SELECT id, item_name, medicine_type, strength_mg, quantity, unit
+                   FROM inventory_items
+                   WHERE hospital_id = ?
+                   ORDER BY item_name ASC''',
+                (hospital_id,),
+            )
+            inventory_medicines = [dict(r) for r in cur.fetchall()]
+        conn.close()
+    except sqlite3.OperationalError:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
     return render_template(
         'doctor_dashboard.html',
         patient=patient,
         records=records,
         search_health_id=search_health_id,
         doctor_id=doctor_id,
+        inventory_medicines=inventory_medicines,
         unique_patients_count=unique_patients_count,
         total_records_count=total_records_count,
         recovered_count=recovered_count,
@@ -2374,10 +5247,15 @@ def add_record(user_id):
                 patient_location = user_data['address'] if 'address' in user_data.keys() and user_data['address'] else 'Location not specified'
                 patient_name = user_data['name'] if 'name' in user_data.keys() and user_data['name'] else 'Patient'
                 patient_phone = user_data['phone'] if 'phone' in user_data.keys() and user_data['phone'] else 'Not provided'
-            
+
+            # Auto-assign nearest hospital when emergency is auto-triggered
+            assigned_hospital_id = _select_hospital_for_emergency()
+            assigned_at = datetime.utcnow().isoformat() if assigned_hospital_id else None
+
             cur.execute(
-                '''INSERT INTO emergencies (user_id, name, phone, location, status, requested_at, response_time_minutes)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)''',
+                '''INSERT INTO emergencies (user_id, name, phone, location, status, requested_at, response_time_minutes,
+                   hospital_id, assigned_at, seen_by_hospital)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (
                     user_id,
                     patient_name,
@@ -2386,6 +5264,9 @@ def add_record(user_id):
                     'Ambulance Dispatched',
                     datetime.utcnow().isoformat(),
                     10,  # Faster response for AI-detected emergencies
+                    assigned_hospital_id,
+                    assigned_at,
+                    0,
                 ),
             )
             conn.commit()
@@ -2467,7 +5348,7 @@ def user_login():
             
             if not identifier or not phone:
                 flash('Health ID and phone number are required', 'danger')
-                return render_template('user_login.html', login_type='otp')
+                return render_template('user_login.html', login_type='otp', demo=demo_defaults())
             
             # Normalize phone number
             normalized_phone = normalize_phone(phone)
@@ -2540,7 +5421,7 @@ def user_login():
 
             if not identifier or not password:
                 flash('Health ID and password are required', 'danger')
-                return render_template('user_login.html', login_type='password')
+                return render_template('user_login.html', login_type='password', demo=demo_defaults())
 
             conn = get_db_connection()
             cur = conn.cursor()
@@ -2553,10 +5434,10 @@ def user_login():
                 flash('Logged in successfully', 'success')
                 return redirect(url_for('user_dashboard'))
             else:
-                flash('Invalid Health ID or password', 'danger')
-                return render_template('user_login.html', login_type='password', identifier=identifier)
+                flash('Invalid Health ID or password. Please check and try again.', 'danger')
+                return render_template('user_login.html', login_type='password', identifier=identifier, demo=demo_defaults())
 
-    return render_template('user_login.html')
+    return render_template('user_login.html', demo=demo_defaults())
 
 
 @app.route('/user/forgot_password', methods=['GET', 'POST'])
@@ -2732,6 +5613,32 @@ def user_dashboard():
     )
     records = cur.fetchall()
 
+    # User emergencies
+    try:
+        cur.execute(
+            '''SELECT e.*, h.name AS hospital_name
+               FROM emergencies e
+               LEFT JOIN hospitals h ON e.hospital_id = h.id
+               WHERE e.user_id = ?
+               ORDER BY e.requested_at DESC
+               LIMIT 200''',
+            (user_id,),
+        )
+        emergencies = cur.fetchall()
+    except sqlite3.OperationalError:
+        emergencies = []
+
+    records_count = len(records) if records else 0
+    emergencies_total = len(emergencies) if emergencies else 0
+    emergencies_assigned = 0
+    emergencies_unassigned = 0
+    if emergencies:
+        for e in emergencies:
+            if e['hospital_id']:
+                emergencies_assigned += 1
+            else:
+                emergencies_unassigned += 1
+
     # Distinct hospitals that have treated this user
     cur.execute(
         '''SELECT DISTINCT h.id AS hospital_id, h.name
@@ -2749,7 +5656,133 @@ def user_dashboard():
     # Ensure QR exists
     qr_rel_path = generate_health_qr(user['health_id'])
 
-    return render_template('user_dashboard.html', user=user, records=records, hospitals=hospitals, qr_path=qr_rel_path)
+    return render_template(
+        'user_dashboard.html',
+        user=user,
+        records=records,
+        records_count=records_count,
+        emergencies=emergencies,
+        emergencies_total=emergencies_total,
+        emergencies_assigned=emergencies_assigned,
+        emergencies_unassigned=emergencies_unassigned,
+        hospitals=hospitals,
+        qr_path=qr_rel_path,
+    )
+
+
+@app.route('/user/records/export/csv')
+def user_records_export_csv():
+    if current_role() != 'user':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    user_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    cur.execute(
+        '''SELECT r.*, d.name as doctor_name, d.specialization as doctor_specialization
+           FROM records r
+           JOIN doctors d ON r.doctor_id = d.id
+           WHERE r.user_id = ?
+           ORDER BY r.date DESC''',
+        (user_id,),
+    )
+    records = cur.fetchall()
+    conn.close()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        'Date',
+        'Doctor Name',
+        'Doctor Specialization',
+        'Diagnosis',
+        'Symptoms',
+        'Medicines',
+        'Dosage',
+        'Treatment Status',
+        'Prescription Text',
+        'Prescription File',
+        'Blood Report File',
+        'Created At',
+    ])
+    for r in records:
+        dosage_val = r['dosage'] if 'dosage' in r.keys() and r['dosage'] is not None else ''
+        status_val = r['treatment_status'] if 'treatment_status' in r.keys() and r['treatment_status'] is not None else ''
+        pres_txt = r['prescription_text'] if 'prescription_text' in r.keys() and r['prescription_text'] is not None else ''
+        pres_file = r['prescription_filename'] if 'prescription_filename' in r.keys() and r['prescription_filename'] else ''
+        blood_file = r['blood_report_filename'] if 'blood_report_filename' in r.keys() and r['blood_report_filename'] else ''
+        created_at = r['created_at'] if 'created_at' in r.keys() and r['created_at'] else ''
+        writer.writerow([
+            r['date'],
+            r['doctor_name'],
+            r['doctor_specialization'],
+            r['diagnosis'] or '',
+            r['symptoms'] or '',
+            r['medicines'] or '',
+            dosage_val,
+            status_val,
+            pres_txt,
+            pres_file,
+            blood_file,
+            created_at,
+        ])
+
+    csv_data = output.getvalue()
+    output.close()
+    response = Response(csv_data, mimetype='text/csv')
+    response.headers['Content-Disposition'] = 'attachment; filename=user_records.csv'
+    return response
+
+
+@app.route('/user/emergencies/export/csv')
+def user_emergencies_export_csv():
+    if current_role() != 'user':
+        flash('Unauthorized', 'danger')
+        return redirect(url_for('index'))
+
+    user_id = current_user_id()
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            '''SELECT e.*, h.name AS hospital_name
+               FROM emergencies e
+               LEFT JOIN hospitals h ON e.hospital_id = h.id
+               WHERE e.user_id = ?
+               ORDER BY e.requested_at DESC''',
+            (user_id,),
+        )
+        rows = cur.fetchall()
+    except sqlite3.OperationalError:
+        rows = []
+    conn.close()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        'ID', 'Requested At', 'Name', 'Phone', 'Location', 'State', 'District', 'Priority', 'Status', 'Assigned Hospital', 'Response Time (mins)'
+    ])
+    for e in rows:
+        writer.writerow([
+            e['id'],
+            e['requested_at'] or '',
+            e['name'] or '',
+            e['phone'] or '',
+            e['location'] or '',
+            e['state'] if 'state' in e.keys() and e['state'] else '',
+            e['district'] if 'district' in e.keys() and e['district'] else '',
+            e['priority'] if 'priority' in e.keys() and e['priority'] else '',
+            e['status'] or '',
+            e['hospital_name'] or '',
+            e['response_time_minutes'] if 'response_time_minutes' in e.keys() and e['response_time_minutes'] is not None else '',
+        ])
+
+    csv_data = output.getvalue()
+    output.close()
+    response = Response(csv_data, mimetype='text/csv')
+    response.headers['Content-Disposition'] = 'attachment; filename=user_emergencies.csv'
+    return response
 
 
 @app.route('/user/hospital/<int:hospital_id>')
@@ -2981,6 +6014,7 @@ def emergency():
         
         # New fields for ML model
         state = request.form.get('state')
+        district = request.form.get('district')
         zone = request.form.get('zone')
         day = request.form.get('day')
         time_slot = request.form.get('time_slot')
@@ -3047,13 +6081,18 @@ def emergency():
         }
         status = status_map.get(priority, 'Ambulance Dispatched')
 
+        # Assign nearest hospital (district -> state fallback)
+        assigned_hospital_id = _select_hospital_for_emergency(state=state, district=district)
+        assigned_at = datetime.utcnow().isoformat() if assigned_hospital_id else None
+
         conn = get_db_connection()
         cur = conn.cursor()
         cur.execute(
             '''INSERT INTO emergencies (user_id, name, phone, location, status, requested_at, 
                response_time_minutes, priority, severity, prediction_score, symptoms, age,
-               state, zone, day, time_slot, emergency_type, weather)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+               state, district, zone, day, time_slot, emergency_type, weather,
+               hospital_id, assigned_at, seen_by_hospital)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 user_id,
                 name,
@@ -3068,11 +6107,15 @@ def emergency():
                 symptoms,
                 age,
                 state,
+                district,
                 zone,
                 day,
                 time_slot,
                 emergency_type,
-                weather
+                weather,
+                assigned_hospital_id,
+                assigned_at,
+                0
             ),
         )
         conn.commit()
@@ -3329,5 +6372,16 @@ def ambulance_analytics():
 
 
 if __name__ == '__main__':
+    args = _parse_cli_args(sys.argv[1:])
+    if args.purge_non_demo:
+        if not args.yes:
+            print('[ABORTED] Refusing to purge without --yes confirmation')
+            raise SystemExit(2)
+        init_db()
+        purge_non_demo_data(keep_demo_records_only=True)
+        init_db()
+        print('[OK] Purged all non-demo accounts and re-seeded demo data')
+        raise SystemExit(0)
+
     init_db()
     app.run(debug=True)

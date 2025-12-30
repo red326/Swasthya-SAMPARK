@@ -1,90 +1,99 @@
 {% extends 'base.html' %}
 {% block title %}Doctor Dashboard{% endblock %}
 {% block content %}
-<div class="page-header">
-    <div>
-        <h1>👨‍⚕️ Doctor Dashboard</h1>
-        <p class="help-text">Manage your patients and medical records</p>
+<div class="doctor-page">
+<section class="doctor-hero">
+    <div class="doctor-hero-left">
+        <div class="doctor-hero-title">
+            <h1>Doctor Dashboard</h1>
+            <p class="help-text">Search patients, update records, and prescribe medicines using hospital inventory.</p>
+        </div>
     </div>
-    <div class="page-header-actions">
+    <div class="doctor-hero-actions">
         <a href="{{ url_for('doctor_profile') }}" class="btn small">👤 Profile</a>
         <a href="{{ url_for('doctor_logout') }}" class="btn small">Logout</a>
     </div>
-</div>
+</section>
 
 <section class="grid stats-grid">
     <div class="card stat-card">
-        <div class="stat-label">👥 Patients Seen</div>
+        <div class="stat-label">Patients Seen</div>
         <div class="stat-value" style="color: var(--primary);">{{ unique_patients_count or 0 }}</div>
-        <p class="help-text stat-subtext">Total unique patients</p>
+        <p class="help-text stat-subtext">Unique patients</p>
     </div>
     <div class="card stat-card">
-        <div class="stat-label">📋 Records Added</div>
+        <div class="stat-label">Records Added</div>
         <div class="stat-value" style="color: var(--success);">{{ total_records_count or 0 }}</div>
-        <p class="help-text stat-subtext">Medical records created</p>
+        <p class="help-text stat-subtext">Records created</p>
     </div>
     <div class="card stat-card">
-        <div class="stat-label">✅ Recovered</div>
+        <div class="stat-label">Recovered</div>
         <div class="stat-value" style="color: #10b981;">{{ recovered_count or 0 }}</div>
-        <p class="help-text stat-subtext">Patients recovered</p>
+        <p class="help-text stat-subtext">Closed cases</p>
     </div>
     <div class="card stat-card">
-        <div class="stat-label">🔍 Under Observation</div>
+        <div class="stat-label">Under Observation</div>
         <div class="stat-value" style="color: var(--warning);">{{ observation_count or 0 }}</div>
         <p class="help-text stat-subtext">Active cases</p>
     </div>
 </section>
 
-<section class="card form-card mt-lg">
+<section class="card form-card mt-lg doctor-search-card">
     <div class="section-header">
-        <h2>🔍 Search Patient by Health ID</h2>
+        <h2>Search Patient</h2>
+        <span class="badge">Health ID</span>
     </div>
     <form method="post">
         <div class="form-group inline" style="gap: 1rem;">
             <input type="text" name="search_health_id" placeholder="e.g. H-1234-ABCD" value="{{ search_health_id or '' }}" required style="flex: 1;">
-            <button type="submit" class="btn primary">Search Patient</button>
+            <button type="submit" class="btn primary">Search</button>
         </div>
+        <p class="help-text" style="margin-top: 0.5rem;">Tip: Ask the patient for their Health ID (ABHA-like) from their QR/ID card.</p>
     </form>
 </section>
 
 {% if patient %}
-<section class="grid mt-lg">
-    <div class="card">
-        <h2>👤 Patient Details</h2>
-        <div style="display: grid; gap: 0.75rem;">
-            <div>
-                <span style="color: var(--text-light); font-size: 0.85rem;">Name</span>
-                <p style="font-weight: 600;">{{ patient['name'] }}</p>
-            </div>
-            <div>
-                <span style="color: var(--text-light); font-size: 0.85rem;">Health ID</span>
-                <p style="font-weight: 600; font-family: monospace;">{{ patient['health_id'] }}</p>
-            </div>
-            <div>
-                <span style="color: var(--text-light); font-size: 0.85rem;">Email</span>
-                <p style="font-weight: 600;">{{ patient['email'] }}</p>
-            </div>
-            <div>
-                <span style="color: var(--text-light); font-size: 0.85rem;">Phone</span>
-                <p style="font-weight: 600;">{{ patient['phone'] or '-' }}</p>
-            </div>
-            <div>
-                <span style="color: var(--text-light); font-size: 0.85rem;">Age</span>
-                <p style="font-weight: 600;">{{ patient['age'] or '-' }} years</p>
-            </div>
-            <div>
-                <span style="color: var(--text-light); font-size: 0.85rem;">Address</span>
-                <p style="font-weight: 600;">{{ patient['address'] or '-' }}</p>
-            </div>
+<section class="two-column mt-lg">
+    <div class="card doctor-patient-card">
+        <div class="section-header">
+            <h2>Patient Overview</h2>
+            <span class="badge">Visits: {{ records|length }}</span>
         </div>
-        <div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border);">
-            <p style="font-size: 0.9rem; color: var(--text-light);">Total visits: <strong style="color: var(--primary);">{{ records|length }}</strong></p>
+
+        <div class="doctor-patient-grid">
+            <div>
+                <div class="doctor-field-label">Name</div>
+                <div class="doctor-field-value">{{ patient['name'] }}</div>
+            </div>
+            <div>
+                <div class="doctor-field-label">Health ID</div>
+                <div class="doctor-field-value" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;">{{ patient['health_id'] }}</div>
+            </div>
+            <div>
+                <div class="doctor-field-label">Email</div>
+                <div class="doctor-field-value">{{ patient['email'] }}</div>
+            </div>
+            <div>
+                <div class="doctor-field-label">Phone</div>
+                <div class="doctor-field-value">{{ patient['phone'] or '-' }}</div>
+            </div>
+            <div>
+                <div class="doctor-field-label">Age</div>
+                <div class="doctor-field-value">{{ patient['age'] or '-' }} years</div>
+            </div>
+            <div>
+                <div class="doctor-field-label">Address</div>
+                <div class="doctor-field-value">{{ patient['address'] or '-' }}</div>
+            </div>
         </div>
     </div>
 
     <div class="card form-card">
-        <h2>➕ Add New Medical Record</h2>
-        <form method="post" action="{{ url_for('add_record', user_id=patient['id']) }}" enctype="multipart/form-data">
+        <div class="section-header">
+            <h2>New Medical Record</h2>
+            <span class="badge">Save to history</span>
+        </div>
+        <form id="add-record-form" method="post" action="{{ url_for('add_record', user_id=patient['id']) }}" enctype="multipart/form-data">
             <div class="form-group">
                 <label for="date">Visit Date</label>
                 <input type="date" id="date" name="date" required>
@@ -96,6 +105,27 @@
             <div class="form-group">
                 <label for="diagnosis">Diagnosis</label>
                 <textarea id="diagnosis" name="diagnosis" rows="2" placeholder="Medical diagnosis"></textarea>
+            </div>
+            <div class="card" style="background: var(--bg-light); border: 1px solid var(--border); margin-bottom: 0.75rem;">
+                <div class="section-header" style="margin-bottom: 0.75rem;">
+                    <h3 style="margin: 0; font-size: 1rem;">💊 Select Medicine from Inventory</h3>
+                    <span class="badge">{{ inventory_medicines|length if inventory_medicines else 0 }} items</span>
+                </div>
+                <div class="form-group" style="margin-bottom: 0.5rem;">
+                    <label for="medicine-search">Search medicine</label>
+                    <input type="text" id="medicine-search" placeholder="Type to search (name/type/mg)">
+                </div>
+                <div class="form-group" style="margin-bottom: 0.5rem;">
+                    <label for="medicine-select">Select</label>
+                    <select id="medicine-select">
+                        <option value="">Select a medicine</option>
+                    </select>
+                </div>
+                <div id="medicine-info" class="help-text" style="margin-bottom: 0.75rem;">Search and select to see availability, type, and strength.</div>
+                <div class="button-row">
+                    <button type="button" id="add-medicine-btn" class="btn small">Add to Medicines</button>
+                    <button type="button" id="clear-medicine-btn" class="btn small">Clear</button>
+                </div>
             </div>
             <div class="form-group">
                 <label for="medicines">Medicines</label>
@@ -349,6 +379,8 @@
     </div>
 </div>
 
+<script type="application/json" id="inventory-medicines-data">{{ (inventory_medicines or [])|tojson }}</script>
+
 <script>
 function showRecordDetails(element) {
     const recordId = element.getAttribute('data-record-id');
@@ -430,6 +462,9 @@ document.addEventListener('DOMContentLoaded', function() {
     setupDoctorStatusFilter();
     setupDoctorOwnVisitsFilter();
     setupDoctorUseLastTreatment();
+    if (typeof setupDoctorMedicinePicker === 'function') {
+        setupDoctorMedicinePicker();
+    }
     
     // Close modal when clicking outside
     document.getElementById('recordModal').addEventListener('click', function(e) {

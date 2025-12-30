@@ -247,6 +247,136 @@ function setupDoctorDeleteConfirm() {
   });
 }
 
+function setupDoctorMedicinePicker() {
+  const form = document.getElementById('add-record-form');
+  if (!form) return;
+
+  const searchInput = document.getElementById('medicine-search');
+  const selectEl = document.getElementById('medicine-select');
+  const infoEl = document.getElementById('medicine-info');
+  const addBtn = document.getElementById('add-medicine-btn');
+  const clearBtn = document.getElementById('clear-medicine-btn');
+  const medicinesTextarea = document.getElementById('medicines');
+  const dosageTextarea = document.getElementById('dosage');
+
+  if (!searchInput || !selectEl || !infoEl || !addBtn || !clearBtn || !medicinesTextarea || !dosageTextarea) return;
+
+  let medicines = [];
+  try {
+    const jsonEl = document.getElementById('inventory-medicines-data');
+    medicines = jsonEl ? JSON.parse(jsonEl.textContent || '[]') : [];
+  } catch (e) {
+    medicines = [];
+  }
+
+  const byId = new Map();
+  medicines.forEach((m) => {
+    if (m && typeof m.id !== 'undefined') byId.set(String(m.id), m);
+  });
+
+  function optionLabel(m) {
+    const mg = m && m.strength_mg !== null && typeof m.strength_mg !== 'undefined' && String(m.strength_mg).trim() !== ''
+      ? `${m.strength_mg}mg`
+      : '';
+    const type = m && m.medicine_type ? String(m.medicine_type) : '';
+    const meta = [type, mg].filter(Boolean).join(' • ');
+    return meta ? `${m.item_name} (${meta})` : `${m.item_name}`;
+  }
+
+  function renderOptions(filterText) {
+    const q = (filterText || '').toLowerCase().trim();
+
+    // Preserve the first "Select" option
+    selectEl.innerHTML = '<option value="">Select a medicine</option>';
+
+    const filtered = medicines.filter((m) => {
+      if (!q) return true;
+      const hay = [
+        m.item_name,
+        m.medicine_type,
+        m.strength_mg,
+      ].filter((v) => v !== null && typeof v !== 'undefined').join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+
+    filtered.forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = String(m.id);
+      opt.textContent = optionLabel(m);
+      selectEl.appendChild(opt);
+    });
+  }
+
+  function setInfo(m) {
+    if (!m) {
+      infoEl.textContent = 'Search and select to see availability, type, and strength.';
+      return;
+    }
+    const qty = typeof m.quantity === 'number' ? m.quantity : parseInt(m.quantity, 10);
+    const unit = m.unit ? String(m.unit) : 'units';
+    const type = m.medicine_type ? String(m.medicine_type) : '-';
+    const mg = m.strength_mg !== null && typeof m.strength_mg !== 'undefined' && String(m.strength_mg).trim() !== ''
+      ? `${m.strength_mg} mg`
+      : '-';
+
+    infoEl.textContent = `Available: ${Number.isFinite(qty) ? qty : 0} ${unit} | Type: ${type} | Strength: ${mg}`;
+  }
+
+  function selectedMedicine() {
+    const id = selectEl.value;
+    if (!id) return null;
+    return byId.get(String(id)) || null;
+  }
+
+  function appendLine(textarea, line) {
+    const current = (textarea.value || '').trim();
+    if (!current) {
+      textarea.value = line;
+      return;
+    }
+    // Prefer newline-separated list for readability.
+    textarea.value = `${current}\n${line}`;
+  }
+
+  // Initial render
+  renderOptions('');
+  setInfo(null);
+
+  searchInput.addEventListener('input', () => {
+    renderOptions(searchInput.value);
+    setInfo(selectedMedicine());
+  });
+
+  selectEl.addEventListener('change', () => {
+    setInfo(selectedMedicine());
+  });
+
+  addBtn.addEventListener('click', () => {
+    const m = selectedMedicine();
+    if (!m) {
+      setInfo(null);
+      return;
+    }
+
+    // Add to medicines list
+    appendLine(medicinesTextarea, optionLabel(m));
+
+    // Provide a basic dosage template so doctor can edit.
+    const mgPart = m.strength_mg !== null && typeof m.strength_mg !== 'undefined' && String(m.strength_mg).trim() !== '' ? `${m.strength_mg}mg` : '';
+    const unit = m.unit ? String(m.unit) : '';
+    const stockPart = unit ? ` (Available: ${m.quantity} ${unit})` : ` (Available: ${m.quantity})`;
+    const doseTemplate = `${m.item_name}${mgPart ? ' ' + mgPart : ''} - dosage: ______${stockPart}`;
+    appendLine(dosageTextarea, doseTemplate);
+  });
+
+  clearBtn.addEventListener('click', () => {
+    searchInput.value = '';
+    renderOptions('');
+    selectEl.value = '';
+    setInfo(null);
+  });
+}
+
 // Initialize dashboard helpers
 setupHospitalVisitSearch();
 setupHospitalPatientSearch();
